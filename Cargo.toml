@@ -1,0 +1,8 @@
+[package]
+name = "thinsrv"
+version = "0.1.0"
+edition = "2021"
+description = "Universal Thin Server: UDP file serving and policy-enforced display-list UI server for pin-constrained and 16-bit systems"
+license = "MIT"
+
+[dependencies]
