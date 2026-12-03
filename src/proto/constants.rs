@@ -62,6 +62,13 @@ pub const THINS_TYPE_SLIDER: u16 = 6;
 pub const THINS_TYPE_INPUT: u16 = 7;
 pub const THINS_TYPE_DIVIDER: u16 = 8;
 pub const THINS_TYPE_GROUP: u16 = 9;
+pub const THINS_TYPE_LOG: u16 = 10;
+
+// Log view operations (encoded in aux0 on LOG element / update)
+pub const THINS_LOG_SET: u16 = 0;
+pub const THINS_LOG_APPEND: u16 = 1;
+pub const THINS_LOG_CLEAR: u16 = 2;
+pub const THINS_LOG_HARD_MAX_BYTES: usize = 32768;
 
 // UI element flags (u16)
 pub const THINS_ELEM_FLAG_DISABLED: u16 = 1 << 0;

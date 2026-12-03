@@ -2,10 +2,10 @@ use crate::proto::constants::*;
 use crate::state::session::SessionState;
 use crate::ui::types::{ElementKind, LayoutHint, TabLayoutMode, UiElement, UiEvent};
 
-/// Abstract sink for emitting Nuklear draw/layout operations.
-/// Back this with concrete Nuklear FFI bindings (e.g. `nk_begin`, `nk_layout_row_*`,
+/// Abstract sink for emitting egui draw/layout operations.
+/// Back this with concrete egui FFI bindings (e.g. `nk_begin`, `nk_layout_row_*`,
 /// `nk_button_label`, `nk_slider_float`, etc.) on macOS/Linux/Windows.
-pub trait NuklearBackend {
+pub trait UiBackend {
     fn begin_window(
         &mut self,
         session_id: u16,
@@ -50,12 +50,13 @@ pub trait NuklearBackend {
     fn draw_divider(&mut self);
     fn draw_group_begin(&mut self, title: &str, cols_or_arg: u16);
     fn draw_group_end(&mut self);
+    fn draw_log(&mut self, elem_id: u16, text: &str, min_height: u16, max_height: u16);
 }
 
-pub struct NuklearHost;
+pub struct UiHost;
 
-impl NuklearHost {
-    pub fn render_session<B: NuklearBackend>(backend: &mut B, session: &mut SessionState) {
+impl UiHost {
+    pub fn render_session<B: UiBackend>(backend: &mut B, session: &mut SessionState) {
         let sid = session.session_id;
         let win_title = session.window.title.clone();
         let w_hint = session.window.width_hint;
@@ -246,6 +247,11 @@ impl NuklearHost {
                 }
                 ElementKind::Divider => {
                     backend.draw_divider();
+                }
+                ElementKind::Log => {
+                    let min_h = (elem.val & 0xFFFF) as u16;
+                    let max_h = if elem.aux1 == 0 { 220 } else { elem.aux1 };
+                    backend.draw_log(elem.elem_id, &elem.text, min_h, max_h);
                 }
                 ElementKind::Group => {
                     if elem.val != 0 {

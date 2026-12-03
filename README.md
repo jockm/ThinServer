@@ -7,7 +7,7 @@ A lightweight, policy-enforced **UDP File and Display-List UI Server** written i
 - **UDP-First & LUT-Friendly:** Uses a compact 12-byte header and 16-bit unsigned, 16-bit-aligned binary records capped within a single MTU (`1024` bytes) so small hardware/soft-CPU UDP stacks require minimal logic and RAM.
 - **Display PostScript with Enforced Policy:** Clients send declarative **display lists** and **layout hints** rather than raw pixels. The server enforces IP allowlists, per-session quotas, window/tab isolation, and filesystem sandboxing.
 - **Session → Window → Tabs → Display Lists:** Each `session_id` owns one window containing multiple tabs (`tab_id`), each with its own display list and element IDs (`elem_id`).
-- **Toolkit-Agnostic UI Layer:** Uses neutral UI element and layout abstractions mapped onto **Nuklear** via the `NuklearBackend` trait, keeping the wire protocol portable across toolkits and platforms (**macOS first**, plus **Linux** and **Windows**).
+- **Toolkit-Agnostic UI Layer:** Uses neutral UI element and layout abstractions mapped onto **egui** via the `UiBackend` trait, keeping the wire protocol portable across toolkits and platforms (**macOS first**, plus **Linux** and **Windows**).
 - **Sandboxed File Serving:** Root-jailed `OPEN`, `CLOSE`, `STAT`, offset-addressed `READ`/`WRITE`, and **paginated `FILE_LIST`** so large directories never overwhelm small clients.
 
 ## Repository Layout
@@ -18,7 +18,7 @@ A lightweight, policy-enforced **UDP File and Display-List UI Server** written i
 - `src/state/` — Retained `Session -> Window -> Tab -> Element` state store (`session.rs`).
 - `src/fs/` — Root-jailed file I/O and paginated directory listing (`sandbox.rs`).
 - `src/net/` — Non-blocking UDP socket bridge, duplicate suppression, and `ACK`/retry queue (`udp.rs`).
-- `src/ui/` — Toolkit-agnostic UI types (`types.rs`) and Nuklear renderer bridge (`nuklear_host.rs`).
+- `src/ui/` — Toolkit-agnostic UI types (`types.rs`) and egui renderer bridge (`ui_host.rs`).
 - `src/core/` — Packet router and `UI_EVT` serializer (`router.rs`).
 - `src/main.rs` — Server entry point and main render/network loop.
 - `tests/wire_and_policy.rs` — Unit and integration tests for wire encoding, policy enforcement, and file sandboxing.

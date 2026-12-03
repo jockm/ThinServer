@@ -14,6 +14,25 @@ pub const THINS_ELEM_UPD_VAL: u16 = 1 << 1;
 pub const THINS_ELEM_UPD_FLAGS: u16 = 1 << 2;
 pub const THINS_ELEM_UPD_AUX: u16 = 1 << 3;
 
+fn effective_log_cap(aux1: u16) -> usize {
+    if aux1 == 0 {
+        THINS_LOG_HARD_MAX_BYTES
+    } else {
+        (aux1 as usize).min(THINS_LOG_HARD_MAX_BYTES)
+    }
+}
+
+fn trim_to_cap(buf: &mut String, cap: usize) {
+    if buf.len() > cap {
+        let drop_len = buf.len() - cap;
+        let mut cut = drop_len;
+        while cut < buf.len() && !buf.is_char_boundary(cut) {
+            cut += 1;
+        }
+        buf.drain(..cut);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionState {
     pub session_id: u16,
@@ -174,6 +193,11 @@ impl SessionState {
         if !exists {
             policy.check_elem_count(tab.elements.len(), 1)?;
         }
+        let mut elem = elem;
+        if elem.kind == crate::ui::types::ElementKind::Log {
+            let cap = effective_log_cap(elem.aux1);
+            trim_to_cap(&mut elem.text, cap);
+        }
         tab.elements.insert(elem.elem_id, elem);
         Ok(())
     }
@@ -203,10 +227,39 @@ impl SessionState {
         if (update_mask & THINS_ELEM_UPD_FLAGS) != 0 {
             elem.flags = elem_flags;
         }
+        let is_log = elem.kind == crate::ui::types::ElementKind::Log;
+        let log_op = if (update_mask & THINS_ELEM_UPD_AUX) != 0 {
+            aux0
+        } else {
+            elem.aux0
+        };
+        if is_log && (update_mask & THINS_ELEM_UPD_AUX) != 0 && aux1 != 0 {
+            elem.aux1 = aux1.min(THINS_LOG_HARD_MAX_BYTES as u16);
+        }
+        let log_cap = if is_log {
+            effective_log_cap(elem.aux1)
+        } else {
+            usize::MAX
+        };
+
         if (update_mask & THINS_ELEM_UPD_TEXT) != 0 {
             if let Some(t) = text {
-                elem.text = t;
+                if is_log && log_op == THINS_LOG_APPEND {
+                    if !elem.text.is_empty() && !elem.text.ends_with('\n') {
+                        elem.text.push('\n');
+                    }
+                    elem.text.push_str(&t);
+                    trim_to_cap(&mut elem.text, log_cap);
+                } else {
+                    elem.text = t;
+                    if is_log {
+                        trim_to_cap(&mut elem.text, log_cap);
+                    }
+                }
             }
+        }
+        if is_log && log_op == THINS_LOG_CLEAR {
+            elem.text.clear();
         }
         Ok(())
     }

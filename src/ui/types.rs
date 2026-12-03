@@ -15,6 +15,7 @@ pub enum ElementKind {
     Input,
     Divider,
     Group,
+    Log,
 }
 
 impl ElementKind {
@@ -30,6 +31,7 @@ impl ElementKind {
             THINS_TYPE_INPUT => Ok(Self::Input),
             THINS_TYPE_DIVIDER => Ok(Self::Divider),
             THINS_TYPE_GROUP => Ok(Self::Group),
+            THINS_TYPE_LOG => Ok(Self::Log),
             _ => Err(THINS_ERR_BAD_PACKET),
         }
     }
@@ -46,6 +48,7 @@ impl ElementKind {
             Self::Input => THINS_TYPE_INPUT,
             Self::Divider => THINS_TYPE_DIVIDER,
             Self::Group => THINS_TYPE_GROUP,
+            Self::Log => THINS_TYPE_LOG,
         }
     }
 }

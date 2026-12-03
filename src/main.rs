@@ -10,7 +10,7 @@ use thinsrv::net::udp::UdpBridge;
 use thinsrv::policy::guard::PolicyGuard;
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionStore;
-use thinsrv::ui::nuklear_host::{NuklearBackend, NuklearHost};
+use thinsrv::ui::ui_host::{UiBackend, UiHost};
 use thinsrv::ui::types::{LayoutHint, TabLayoutMode};
 
 struct EguiBackendAdapter<'a> {
@@ -27,7 +27,7 @@ impl<'a> EguiBackendAdapter<'a> {
     }
 }
 
-impl<'a> NuklearBackend for EguiBackendAdapter<'a> {
+impl<'a> UiBackend for EguiBackendAdapter<'a> {
     fn begin_window(
         &mut self,
         _session_id: u16,
@@ -162,6 +162,27 @@ impl<'a> NuklearBackend for EguiBackendAdapter<'a> {
     }
 
     fn draw_group_end(&mut self) {}
+
+    fn draw_log(&mut self, elem_id: u16, text: &str, min_height: u16, max_height: u16) {
+        let effective_max = if max_height < min_height && max_height > 0 {
+            min_height
+        } else {
+            max_height
+        };
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(elem_id)
+            .max_height(effective_max as f32)
+            .stick_to_bottom(true);
+        if min_height > 0 {
+            area = area.min_scrolled_height(min_height as f32);
+        }
+        area.show(self.ui, |sui| {
+            if min_height > 0 {
+                sui.set_min_height(min_height as f32);
+            }
+            sui.add(egui::TextEdit::multiline(&mut text.to_string()).interactive(false));
+        });
+    }
 }
 
 struct ThinServerApp {
@@ -226,7 +247,7 @@ impl eframe::App for ThinServerApp {
                         .open(&mut is_open)
                         .show(ui.ctx(), |wui| {
                             let mut adapter = EguiBackendAdapter::new(wui);
-                            NuklearHost::render_session(&mut adapter, sess);
+                            UiHost::render_session(&mut adapter, sess);
                         });
                     if !is_open {
                         sess.push_event(thinsrv::ui::types::UiEvent {

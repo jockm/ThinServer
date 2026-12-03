@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use thinsrv::ui::nuklear_host::NuklearBackend;
+use thinsrv::ui::ui_host::UiBackend;
 use thinsrv::ui::types::{LayoutHint, TabLayoutMode};
 
-pub struct EguiNuklearAdapter<'a> {
+pub struct EguiBackendAdapter<'a> {
     pub ui: &'a mut egui::Ui,
     pub active_mode: TabLayoutMode,
     pub active_arg0: u16,
@@ -11,7 +11,7 @@ pub struct EguiNuklearAdapter<'a> {
     pub choice_groups: HashMap<u16, u32>,
 }
 
-impl<'a> EguiNuklearAdapter<'a> {
+impl<'a> EguiBackendAdapter<'a> {
     pub fn new(ui: &'a mut egui::Ui) -> Self {
         Self {
             ui,
@@ -23,7 +23,7 @@ impl<'a> EguiNuklearAdapter<'a> {
     }
 }
 
-impl<'a> NuklearBackend for EguiNuklearAdapter<'a> {
+impl<'a> UiBackend for EguiBackendAdapter<'a> {
     fn begin_window(
         &mut self,
         _session_id: u16,

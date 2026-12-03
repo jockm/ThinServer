@@ -15,8 +15,8 @@ Rather than embedding local display controllers, font rasterizers, or mass-stora
    * **Future Layer Extensibility:** When a heavier core requires direct screen and state ownership, a separate **framebuffer / VNC-like layer** can be added alongside the display-list layer under the exact same IP allowlist, session isolation, and policy model.
 
 2. **Toolkit-Agnostic Protocol & Neutral Vocabulary:**
-   * Although **Nuklear** is the primary target UI toolkit for the host server due to its lightweight footprint and portability, the wire protocol never exposes Nuklear-specific types or names.
-   * Neutral element types (`LABEL`, `BUTTON`, `TOGGLE`, `CHOICE`, `GAUGE`, `SLIDER`, `INPUT`, `DIVIDER`, `GROUP`) and layout hints (`AUTO`, `NEW_ROW`, `FULL_WIDTH`, `COMPACT`) are mapped onto Nuklear on the host, allowing future backend swaps without breaking clients.
+   * Although **egui** is the primary target UI toolkit for the host server due to its lightweight footprint and portability, the wire protocol never exposes egui-specific types or names.
+   * Neutral element types (`LABEL`, `BUTTON`, `TOGGLE`, `CHOICE`, `GAUGE`, `SLIDER`, `INPUT`, `DIVIDER`, `GROUP`) and layout hints (`AUTO`, `NEW_ROW`, `FULL_WIDTH`, `COMPACT`) are mapped onto egui on the host, allowing future backend swaps without breaking clients.
 
 3. **Session-Based Isolation (`session_id`):**
    * Systems may run isolated cores communicating through FIFOs to a UDP bridge without a central OS or multitasking monitor, or they may be independent host processes.
@@ -32,7 +32,7 @@ Rather than embedding local display controllers, font rasterizers, or mass-stora
 
 5. **Cross-Platform Host Implementation in Rust:**
    * Written in **Rust** for memory safety, strict slice bounds checking on untrusted datagrams, and clean cross-platform support—targeting **macOS first**, with straightforward portability to **Linux** and **Windows**.
-   * Any FFI/unsafe bindings required for Nuklear and OS windowing/rendering are confined to the `ui::nuklear_host` edge adapter, leaving protocol decoding, policy enforcement, state management, and filesystem sandboxing in 100% safe Rust.
+   * Any FFI/unsafe bindings required for egui and OS windowing/rendering are confined to the `ui::ui_host` edge adapter, leaving protocol decoding, policy enforcement, state management, and filesystem sandboxing in 100% safe Rust.
 
 ---
 
@@ -166,7 +166,7 @@ thinsrv/
 │   │   └── udp.rs             # Non-blocking UdpSocket bridge, seq dedup & ACK retries
 │   ├── ui/
 │   │   ├── types.rs           # Toolkit-agnostic UI window, tab, layout & element types
-│   │   └── nuklear_host.rs    # NuklearBackend trait & display-list-to-Nuklear mapper
+│   │   └── ui_host.rs    # UiBackend trait & display-list-to-egui mapper
 │   └── core/
 │       └── router.rs          # Packet dispatcher & outbound UI_EVT serializer
 └── tests/
@@ -177,7 +177,7 @@ thinsrv/
 
 ## 5. Next Steps for Repository Evolution
 
-1. **Concrete Nuklear Platform Backend:** Implement `NuklearBackend` in `src/ui/` backed by Nuklear FFI + an SDL2/GLFW/winit window & renderer on macOS (then Linux/Windows).
+1. **Concrete egui Platform Backend:** Implement `UiBackend` in `src/ui/` backed by egui FFI + an SDL2/GLFW/winit window & renderer on macOS (then Linux/Windows).
 2. **Client Reference Libraries:** Add lightweight client libraries for 16-bit C (soft-CPU / FIFO-to-UDP bridge), Python, and Rust using the constants in `src/proto/constants.rs`.
 3. **Configuration File / CLI Flags:** Load `PolicyConfig` (allowlisted IPs, listen port, sandbox root path, read-only mode, quotas) from CLI flags or TOML config.
 4. **Optional Framebuffer / VNC Layer (`0x60..`):** Add dirty-rect framebuffer blitting and raw pointer/key forwarding for advanced cores that manage their own screen state.
