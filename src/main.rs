@@ -1,19 +1,33 @@
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::collections::HashMap;
+use std::net::SocketAddrV4;
 use std::time::Instant;
 
+use eframe::egui;
+use thinsrv::config::ServerConfig;
 use thinsrv::core::router::PacketRouter;
-use thinsrv::fs::sandbox::FsSandbox;
+use thinsrv::fs::sandbox::ClientFsManager;
 use thinsrv::net::udp::UdpBridge;
-use thinsrv::policy::guard::{PolicyConfig, PolicyGuard};
+use thinsrv::policy::guard::PolicyGuard;
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionStore;
 use thinsrv::ui::nuklear_host::{NuklearBackend, NuklearHost};
 use thinsrv::ui::types::{LayoutHint, TabLayoutMode};
 
-/// Stub/placeholder backend until you plug in your macOS/SDL/GL or Metal Nuklear bindings.
-struct HeadlessNuklearBackend;
+struct EguiBackendAdapter<'a> {
+    ui: &'a mut egui::Ui,
+    active_hint: LayoutHint,
+}
 
-impl NuklearBackend for HeadlessNuklearBackend {
+impl<'a> EguiBackendAdapter<'a> {
+    fn new(ui: &'a mut egui::Ui) -> Self {
+        Self {
+            ui,
+            active_hint: LayoutHint::Auto,
+        }
+    }
+}
+
+impl<'a> NuklearBackend for EguiBackendAdapter<'a> {
     fn begin_window(
         &mut self,
         _session_id: u16,
@@ -23,130 +37,256 @@ impl NuklearBackend for HeadlessNuklearBackend {
     ) -> bool {
         true
     }
+
     fn end_window(&mut self) {}
-    fn tab_button(&mut self, _tab_id: u16, _title: &str, _is_active: bool) -> bool {
-        false
+
+    fn tab_button(&mut self, _tab_id: u16, title: &str, is_active: bool) -> bool {
+        self.ui.selectable_label(is_active, title).clicked()
     }
-    fn begin_layout_row(&mut self, _mode: TabLayoutMode, _arg0: u16, _hint: LayoutHint) {}
-    fn end_layout_row(&mut self) {}
-    fn draw_label(&mut self, _text: &str, _disabled: bool) {}
-    fn draw_button(&mut self, _elem_id: u16, _text: &str, _disabled: bool) -> bool {
-        false
+
+    fn begin_layout_row(&mut self, _mode: TabLayoutMode, _arg0: u16, hint: LayoutHint) {
+        self.active_hint = hint;
+        if matches!(hint, LayoutHint::NewRow) {
+            self.ui.end_row();
+        }
     }
+
+    fn end_layout_row(&mut self) {
+        if matches!(self.active_hint, LayoutHint::NewRow) {
+            self.ui.end_row();
+        }
+    }
+
+    fn draw_label(&mut self, text: &str, disabled: bool) {
+        self.ui.add_enabled(!disabled, egui::Label::new(text));
+    }
+
+    fn draw_button(&mut self, _elem_id: u16, text: &str, disabled: bool) -> bool {
+        self.ui
+            .add_enabled(!disabled, egui::Button::new(text))
+            .clicked()
+    }
+
     fn draw_toggle(
         &mut self,
         _elem_id: u16,
-        _text: &str,
-        _active: bool,
-        _disabled: bool,
+        text: &str,
+        active: bool,
+        disabled: bool,
     ) -> Option<bool> {
-        None
+        let mut val = active;
+        let resp = self
+            .ui
+            .add_enabled(!disabled, egui::Checkbox::new(&mut val, text));
+        if resp.changed() {
+            Some(val)
+        } else {
+            None
+        }
     }
+
     fn draw_choice(
         &mut self,
         _elem_id: u16,
-        _text: &str,
-        _selected: bool,
-        _disabled: bool,
+        text: &str,
+        selected: bool,
+        disabled: bool,
     ) -> Option<bool> {
-        None
+        let resp = self
+            .ui
+            .add_enabled(!disabled, egui::RadioButton::new(selected, text));
+        if resp.clicked() {
+            Some(true)
+        } else {
+            None
+        }
     }
-    fn draw_gauge(&mut self, _text: &str, _val: u32, _min_v: u32, _max_v: u32) {}
+
+    fn draw_gauge(&mut self, text: &str, val: u32, min_v: u32, max_v: u32) {
+        let span = max_v.saturating_sub(min_v).max(1) as f32;
+        let frac = (val.saturating_sub(min_v) as f32 / span).clamp(0.0, 1.0);
+        self.ui.add(egui::ProgressBar::new(frac).text(text));
+    }
+
     fn draw_slider(
         &mut self,
         _elem_id: u16,
-        _text: &str,
-        _val: u16,
-        _min_v: u16,
-        _max_v: u16,
-        _disabled: bool,
+        text: &str,
+        val: u16,
+        min_v: u16,
+        max_v: u16,
+        disabled: bool,
     ) -> Option<u16> {
-        None
+        let lo = min_v.min(max_v);
+        let hi = min_v.max(max_v);
+        let mut v = val.clamp(lo, hi);
+        let resp = self
+            .ui
+            .add_enabled(!disabled, egui::Slider::new(&mut v, lo..=hi).text(text));
+        if resp.changed() {
+            Some(v)
+        } else {
+            None
+        }
     }
+
     fn draw_input(
         &mut self,
         _elem_id: u16,
-        _text: &mut String,
-        _max_len: u16,
-        _disabled: bool,
+        text: &mut String,
+        max_len: u16,
+        disabled: bool,
     ) -> (bool, bool) {
-        (false, false)
+        let resp = self
+            .ui
+            .add_enabled(!disabled, egui::TextEdit::singleline(text));
+        if text.len() > max_len as usize {
+            text.truncate(max_len as usize);
+        }
+        (
+            resp.changed(),
+            resp.lost_focus() && self.ui.input(|i| i.key_pressed(egui::Key::Enter)),
+        )
     }
-    fn draw_divider(&mut self) {}
-    fn draw_group_begin(&mut self, _title: &str, _cols_or_arg: u16) {}
+
+    fn draw_divider(&mut self) {
+        self.ui.separator();
+    }
+
+    fn draw_group_begin(&mut self, title: &str, _cols_or_arg: u16) {
+        self.ui.group(|ui| {
+            if !title.is_empty() {
+                ui.strong(title);
+            }
+        });
+    }
+
     fn draw_group_end(&mut self) {}
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let start_instant = Instant::now();
-    let bind_addr = "0.0.0.0:9000";
+struct ThinServerApp {
+    start_instant: Instant,
+    policy: PolicyGuard,
+    sessions: SessionStore,
+    fs: ClientFsManager,
+    udp: UdpBridge,
+    _choice_groups: HashMap<u16, u32>,
+}
 
-    let mut policy_cfg = PolicyConfig::default();
-    policy_cfg.enforce_allowlist = true;
-    policy_cfg.allowed_ips.insert(Ipv4Addr::new(127, 0, 0, 1));
-    // Add your Pano G2 / Colorlight / host IPv4 addresses here as needed
+impl eframe::App for ThinServerApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now_ms = self.start_instant.elapsed().as_millis() as u64;
 
-    let mut policy = PolicyGuard::new(policy_cfg);
-    let mut sessions = SessionStore::new();
-    let mut fs = FsSandbox::new("./thinsrv_root", false).map_err(|e| format!("fs init err {e}"))?;
-    let mut udp = UdpBridge::bind(bind_addr)?;
-    let mut backend = HeadlessNuklearBackend;
-
-    println!("Universal Thin Server listening on {bind_addr}");
-
-    loop {
-        let now_ms = start_instant.elapsed().as_millis() as u64;
-
-        // 1. Prune idle sessions & close their file handles
         {
-            let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs);
+            let mut router = PacketRouter::new(&mut self.policy, &mut self.sessions, &mut self.fs);
             router.prune_expired_sessions(now_ms);
         }
 
-        // 2. Poll incoming UDP datagrams and dispatch
-        let incoming = udp.poll_incoming()?;
-        for dgram in incoming {
-            if let Ok((hdr, _)) = thinsrv::proto::codec::Header::decode(&dgram.raw) {
-                if hdr.msg_type == THINS_MSG_ACK {
-                    udp.handle_ack(hdr.session_id, hdr.seq);
-                    continue;
+        if let Ok(incoming) = self.udp.poll_incoming() {
+            for dgram in incoming {
+                if let Ok((hdr, _)) = thinsrv::proto::codec::Header::decode(&dgram.raw) {
+                    if hdr.msg_type == THINS_MSG_ACK {
+                        self.udp.handle_ack(hdr.session_id, hdr.seq);
+                        continue;
+                    }
+                    if !self.udp.record_and_check_fresh(dgram.src, &hdr) {
+                        continue;
+                    }
                 }
-                if !udp.record_and_check_fresh(dgram.src, &hdr) {
-                    continue;
+
+                let outbound = {
+                    let mut router =
+                        PacketRouter::new(&mut self.policy, &mut self.sessions, &mut self.fs);
+                    router.handle_datagram(dgram.src, &dgram.raw, now_ms)
+                };
+
+                for pkt in outbound {
+                    let _ = self
+                        .udp
+                        .send_datagram(pkt.dest, &pkt.header, &pkt.payload, now_ms);
                 }
-            }
-
-            let outbound = {
-                let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs);
-                router.handle_datagram(dgram.src, &dgram.raw, now_ms)
-            };
-
-            for pkt in outbound {
-                let _ = udp.send_datagram(pkt.dest, &pkt.header, &pkt.payload, now_ms);
             }
         }
 
-        // 3. Render active session windows/tabs/elements via Nuklear on main thread
         let mut events_to_send = Vec::new();
-        for sess in sessions.sessions.values_mut() {
-            NuklearHost::render_session(&mut backend, sess);
-            while let Some(evt) = sess.pop_event() {
-                events_to_send.push((sess.owner_ip, sess.reply_port, evt));
-            }
-        }
+        let session_ids: Vec<u16> = self.sessions.sessions.keys().copied().collect();
 
-        // 4. Send queued UI events & service reliable ACK retries
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if session_ids.is_empty() {
+                ui.heading("Universal Thin Server");
+                ui.label("Waiting for UDP session OPEN...");
+                return;
+            }
+
+            for sid in session_ids {
+                if let Some(sess) = self.sessions.sessions.get_mut(&sid) {
+                    let title = sess.window.title.clone();
+                    let mut is_open = true;
+                    egui::Window::new(format!("{title} (Session {sid})"))
+                        .open(&mut is_open)
+                        .show(ui.ctx(), |wui| {
+                            let mut adapter = EguiBackendAdapter::new(wui);
+                            NuklearHost::render_session(&mut adapter, sess);
+                        });
+                    if !is_open {
+                        sess.push_event(thinsrv::ui::types::UiEvent {
+                            session_id: sid,
+                            tab_id: 0,
+                            elem_id: 0,
+                            evt_type: THINS_EVT_WINDOW_CLOSE,
+                            val: 0,
+                            text: String::new(),
+                        });
+                    }
+                    while let Some(evt) = sess.pop_event() {
+                        events_to_send.push((sess.owner_ip, sess.reply_port, evt));
+                    }
+                }
+            }
+        });
+
         for (owner_ip, reply_port, evt) in events_to_send {
-            let seq = udp.alloc_seq(evt.session_id);
+            let seq = self.udp.alloc_seq(evt.session_id);
             if let Ok((hdr, payload)) = PacketRouter::encode_ui_event(seq, &evt) {
                 let dest = SocketAddrV4::new(owner_ip, reply_port);
-                let _ = udp.send_datagram(dest, &hdr, &payload, now_ms);
+                let _ = self.udp.send_datagram(dest, &hdr, &payload, now_ms);
             }
         }
 
-        udp.tick_retries(now_ms);
-
-        // ~60 Hz frame pacing (replace with platform window/vsync wait when hooked to SDL/GL)
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        self.udp.tick_retries(now_ms);
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = ServerConfig::from_cli_args().unwrap_or_else(|msg| {
+        eprintln!("{msg}");
+        std::process::exit(1);
+    });
+
+    let start_instant = Instant::now();
+    let bind_addr = cfg.bind_addr.clone();
+    let policy = PolicyGuard::new(cfg.to_policy_config());
+    let sessions = SessionStore::new();
+    let fs = ClientFsManager::from_config(&cfg).map_err(|e| format!("fs init err {e}"))?;
+    let udp = UdpBridge::bind(&bind_addr)?;
+
+    let native_options = eframe::NativeOptions::default();
+    eframe::run_native(
+        "Universal Thin Server",
+        native_options,
+        Box::new(move |_cc| {
+            Ok(Box::new(ThinServerApp {
+                start_instant,
+                policy,
+                sessions,
+                fs,
+                udp,
+                _choice_groups: HashMap::new(),
+            }))
+        }),
+    )
+    .map_err(|e| format!("eframe error: {e}"))?;
+
+    Ok(())
 }

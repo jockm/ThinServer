@@ -1,7 +1,7 @@
 use std::net::SocketAddrV4;
 
 use crate::fs::sandbox::{
-    FsSandbox, THINS_LIST_FLAG_DIRS_ONLY, THINS_LIST_FLAG_FILES_ONLY, THINS_OPEN_CREATE,
+    ClientFsManager, THINS_LIST_FLAG_DIRS_ONLY, THINS_LIST_FLAG_FILES_ONLY, THINS_OPEN_CREATE,
     THINS_OPEN_READ, THINS_OPEN_TRUNC, THINS_OPEN_WRITE,
 };
 use crate::policy::guard::PolicyGuard;
@@ -21,14 +21,14 @@ pub struct OutboundPacket {
 pub struct PacketRouter<'a> {
     pub policy: &'a mut PolicyGuard,
     pub sessions: &'a mut SessionStore,
-    pub fs: &'a mut FsSandbox,
+    pub fs: &'a mut ClientFsManager,
 }
 
 impl<'a> PacketRouter<'a> {
     pub fn new(
         policy: &'a mut PolicyGuard,
         sessions: &'a mut SessionStore,
-        fs: &'a mut FsSandbox,
+        fs: &'a mut ClientFsManager,
     ) -> Self {
         Self {
             policy,
@@ -40,7 +40,7 @@ impl<'a> PacketRouter<'a> {
     pub fn prune_expired_sessions(&mut self, now_ms: u64) {
         let expired = self.policy.prune_expired(now_ms);
         for &sid in &expired {
-            self.fs.close_all_for_session(sid);
+            self.fs.close_all_for_session_everywhere(sid);
         }
         self.sessions.remove_sessions(&expired);
     }
@@ -192,7 +192,7 @@ impl<'a> PacketRouter<'a> {
             THINS_MSG_SESSION_CLOSE => {
                 self.sessions
                     .close_session(self.policy, ip, port, hdr.session_id, now_ms)?;
-                self.fs.close_all_for_session(hdr.session_id);
+                self.fs.close_all_for_session(ip, hdr.session_id);
                 Ok(Some(OutboundPacket {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
@@ -380,7 +380,7 @@ impl<'a> PacketRouter<'a> {
                     return Err(THINS_ERR_BAD_PACKET);
                 }
 
-                let (handle, size) = self.fs.open(
+                let (handle, size) = self.fs.for_ip_mut(ip).open(
                     hdr.session_id,
                     &path_str,
                     open_flags,
@@ -405,7 +405,7 @@ impl<'a> PacketRouter<'a> {
                     .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
                 let mut c = Cursor::new(payload);
                 let handle = c.read_u16()?;
-                self.fs.close(hdr.session_id, handle)?;
+                self.fs.for_ip_mut(ip).close(hdr.session_id, handle)?;
                 Ok(Some(OutboundPacket {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
@@ -425,7 +425,7 @@ impl<'a> PacketRouter<'a> {
                 let raw_path = c.read_padded_bytes(path_len)?;
                 let path_str =
                     String::from_utf8(raw_path.to_vec()).map_err(|_| THINS_ERR_BAD_PACKET)?;
-                let info = self.fs.stat(&path_str)?;
+                let info = self.fs.for_ip_mut(ip).stat(&path_str)?;
 
                 let mut w = Writer::new(8);
                 w.write_u16(info.entry_type);
@@ -448,7 +448,7 @@ impl<'a> PacketRouter<'a> {
                 let req_len = c.read_u16()?;
                 let offset = c.read_u32_words()?;
 
-                let (data, eof) = self.fs.read(hdr.session_id, handle, offset, req_len)?;
+                let (data, eof) = self.fs.for_ip_mut(ip).read(hdr.session_id, handle, offset, req_len)?;
                 let mut w = Writer::new(8 + data.len() + 2);
                 w.write_u16(handle);
                 w.write_u16(data.len() as u16);
@@ -478,7 +478,7 @@ impl<'a> PacketRouter<'a> {
                 let offset = c.read_u32_words()?;
                 let data = c.read_padded_bytes(data_len)?;
 
-                let written = self.fs.write(hdr.session_id, handle, offset, data)?;
+                let written = self.fs.for_ip_mut(ip).write(hdr.session_id, handle, offset, data)?;
                 let mut w = Writer::new(8);
                 w.write_u16(handle);
                 w.write_u16(written);
@@ -512,7 +512,7 @@ impl<'a> PacketRouter<'a> {
 
                 let page = self
                     .fs
-                    .list_paginated(&path_str, start_idx, max_entries, list_flags)?;
+                    .for_ip_mut(ip).list_paginated(&path_str, start_idx, max_entries, list_flags)?;
 
                 let mut w = Writer::new(6 + page.encoded_entries.len());
                 w.write_u16(page.next_idx);

@@ -6,3 +6,6 @@ description = "Universal Thin Server: UDP file serving and policy-enforced displ
 license = "MIT"
 
 [dependencies]
+eframe = "0.29"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

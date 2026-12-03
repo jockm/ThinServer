@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::proto::codec::Writer;
+use crate::config::ServerConfig;
 use crate::proto::constants::*;
 
 pub const THINS_OPEN_READ: u16 = 1 << 0;
@@ -384,5 +386,37 @@ impl FsSandbox {
             list_status: if has_more { THINS_LIST_RESP_HAS_MORE } else { 0 },
             encoded_entries: writer.into_bytes(),
         })
+    }
+}
+
+pub struct ClientFsManager {
+    per_ip: HashMap<Ipv4Addr, FsSandbox>,
+    default_fs: FsSandbox,
+}
+
+impl ClientFsManager {
+    pub fn from_config(cfg: &ServerConfig) -> Result<Self, u16> {
+        let default_fs = FsSandbox::new(&cfg.default_root_dir, cfg.default_read_only)?;
+        let mut per_ip = HashMap::new();
+        for (ip, resolved) in cfg.client_map() {
+            let sb = FsSandbox::new(&resolved.root_dir, resolved.read_only)?;
+            per_ip.insert(ip, sb);
+        }
+        Ok(Self { per_ip, default_fs })
+    }
+
+    pub fn for_ip_mut(&mut self, ip: Ipv4Addr) -> &mut FsSandbox {
+        self.per_ip.get_mut(&ip).unwrap_or(&mut self.default_fs)
+    }
+
+    pub fn close_all_for_session_everywhere(&mut self, session_id: u16) {
+        self.default_fs.close_all_for_session(session_id);
+        for sb in self.per_ip.values_mut() {
+            sb.close_all_for_session(session_id);
+        }
+    }
+
+    pub fn close_all_for_session(&mut self, ip: Ipv4Addr, session_id: u16) {
+        self.for_ip_mut(ip).close_all_for_session(session_id);
     }
 }

@@ -84,6 +84,7 @@ pub const THINS_EVT_CLICK: u16 = 1;
 pub const THINS_EVT_CHANGE: u16 = 2;
 pub const THINS_EVT_SUBMIT: u16 = 3;
 pub const THINS_EVT_TAB_SELECT: u16 = 4;
+pub const THINS_EVT_WINDOW_CLOSE: u16 = 5;
 
 // Policy & protocol status/error codes (u16; 0 = OK)
 pub const THINS_OK: u16 = 0;

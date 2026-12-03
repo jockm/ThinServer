@@ -2,7 +2,8 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use thinsrv::core::router::PacketRouter;
-use thinsrv::fs::sandbox::{FsSandbox, THINS_OPEN_CREATE, THINS_OPEN_READ, THINS_OPEN_WRITE};
+use thinsrv::config::ServerConfig;
+use thinsrv::fs::sandbox::{ClientFsManager, FsSandbox, THINS_OPEN_CREATE, THINS_OPEN_READ, THINS_OPEN_WRITE};
 use thinsrv::policy::guard::{PolicyConfig, PolicyGuard};
 use thinsrv::proto::codec::{
     decode_element_record, encode_element_record, Cursor, ElementRecord, Header, Writer,
@@ -68,7 +69,10 @@ fn test_allowlist_and_session_lifecycle() {
 
     let mut policy = PolicyGuard::new(cfg);
     let mut sessions = SessionStore::new();
-    let mut fs = FsSandbox::new(&root, false).unwrap();
+    let mut cfg_with_root = ServerConfig::default();
+    cfg_with_root.default_root_dir = root.clone();
+    cfg_with_root.clients[0].root_dir = Some(root.clone());
+    let mut fs_mgr = ClientFsManager::from_config(&cfg_with_root).unwrap();
 
     let mut w = Writer::new(16);
     w.write_u16(0); // flags
@@ -91,7 +95,7 @@ fn test_allowlist_and_session_lifecycle() {
 
     // Unapproved IP rejected
     {
-        let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs);
+        let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs_mgr);
         let replies = router.handle_datagram(SocketAddrV4::new(denied, 5000), &raw, 100);
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].header.status, THINS_ERR_UNAPPROVED_IP);
@@ -99,7 +103,7 @@ fn test_allowlist_and_session_lifecycle() {
 
     // Approved IP opens session 3
     {
-        let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs);
+        let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs_mgr);
         let replies = router.handle_datagram(SocketAddrV4::new(allowed, 5000), &raw, 100);
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].header.msg_type, THINS_MSG_SESSION_OPEN_RESP);

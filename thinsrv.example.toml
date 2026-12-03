@@ -1,0 +1,24 @@
+bind_addr = "0.0.0.0:9000"
+enforce_allowlist = true
+default_root_dir = "./thinsrv_root"
+default_read_only = false
+max_sessions = 32
+max_tabs_per_session = 16
+max_elems_per_tab = 128
+max_open_files_per_session = 16
+session_idle_timeout_ms = 60000
+
+[[clients]]
+ip = "127.0.0.1"
+root_dir = "./thinsrv_root/local"
+read_only = false
+
+[[clients]]
+ip = "192.168.1.50"
+root_dir = "./thinsrv_root/pano_g2"
+read_only = false
+
+[[clients]]
+ip = "192.168.1.51"
+root_dir = "./thinsrv_root/colorlight"
+read_only = true

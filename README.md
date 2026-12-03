@@ -28,12 +28,21 @@ A lightweight, policy-enforced **UDP File and Display-List UI Server** written i
 ### Prerequisites
 
 - Rust toolchain (`rustc` & `cargo`, edition 2021+)
+- Git
+- Python (for the python example program only)
 
 ### Build & Run Tests
 
 ```bash
 cargo test
 ```
+
+### Install the git-hooks
+
+```bash
+cargo run --example install_hooks
+```
+
 
 ### Run the Server
 
@@ -45,4 +54,4 @@ By default, `thinsrv` binds to `0.0.0.0:9000`, allows `127.0.0.1`, and serves fi
 
 ## License
 
-MIT
+BSD 2-Clause (see [LICENSE](LICENSE))
