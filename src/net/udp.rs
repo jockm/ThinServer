@@ -55,6 +55,35 @@ pub struct UdpBridge {
     recent_inbound: HashMap<(u32, u16), VecDeque<RecentInbound>>,
     pending_acks: VecDeque<PendingAckPacket>,
     recv_buf: Vec<u8>,
+    receiver_split: bool,
+}
+
+/// The receiving half of a `UdpBridge`, for a dedicated network thread
+/// (see `UdpBridge::split_receiver`).
+pub struct UdpReceiver {
+    socket: UdpSocket,
+    buf: Vec<u8>,
+}
+
+impl UdpReceiver {
+    /// Waits up to the receiver's timeout for one datagram. `Ok(None)` means the
+    /// timeout passed with nothing received (or the datagram was IPv6, which is ignored).
+    pub fn recv(&mut self) -> io::Result<Option<InboundDatagram>> {
+        match self.socket.recv_from(&mut self.buf) {
+            Ok((len, SocketAddr::V4(src))) => Ok(Some(InboundDatagram {
+                src,
+                raw: self.buf[..len].to_vec(),
+            })),
+            Ok((_, SocketAddr::V6(_))) => Ok(None),
+            Err(ref e)
+                if e.kind() == io::ErrorKind::WouldBlock
+                    || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
 }
 
 impl UdpBridge {
@@ -68,6 +97,7 @@ impl UdpBridge {
             recent_inbound: HashMap::new(),
             pending_acks: VecDeque::new(),
             recv_buf: vec![0u8; THINS_HEADER_BYTES + THINS_MAX_PAYLOAD_BYTES + 64],
+            receiver_split: false,
         })
     }
 
@@ -81,8 +111,31 @@ impl UdpBridge {
         seq
     }
 
+    /// The address the socket is bound to (useful when bound to port 0).
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+
+    /// Hands receiving to a dedicated thread: returns a receiver on a clone of this
+    /// socket that blocks for up to `timeout` per call. The socket's blocking mode is
+    /// shared by both handles, so after this the bridge only sends: `poll_incoming`
+    /// returns nothing, and `discover_servers` must not be used on it.
+    pub fn split_receiver(&mut self, timeout: Duration) -> io::Result<UdpReceiver> {
+        let socket = self.socket.try_clone()?;
+        socket.set_nonblocking(false)?;
+        socket.set_read_timeout(Some(timeout))?;
+        self.receiver_split = true;
+        Ok(UdpReceiver {
+            socket,
+            buf: vec![0u8; THINS_HEADER_BYTES + THINS_MAX_PAYLOAD_BYTES + 64],
+        })
+    }
+
     pub fn poll_incoming(&mut self) -> io::Result<Vec<InboundDatagram>> {
         let mut out = Vec::new();
+        if self.receiver_split {
+            return Ok(out);
+        }
         loop {
             match self.socket.recv_from(&mut self.recv_buf) {
                 Ok((len, SocketAddr::V4(src))) => {

@@ -17,10 +17,10 @@ A lightweight, policy-enforced **UDP File and Display-List UI Server** written i
 - `src/policy/` — IPv4 allowlist, session leases/takeover rules, and resource quotas (`guard.rs`).
 - `src/state/` — Retained `Session -> Window -> Tab -> Element` state store (`session.rs`).
 - `src/fs/` — Root-jailed file I/O and paginated directory listing (`sandbox.rs`).
-- `src/net/` — Non-blocking UDP socket bridge, duplicate suppression, and `ACK`/retry queue (`udp.rs`).
+- `src/net/` — UDP socket bridge, duplicate suppression with cached replies, `ACK`/retry queue, and the receiver used by the network thread (`udp.rs`).
 - `src/ui/` — Toolkit-agnostic UI types (`types.rs`) and egui renderer bridge (`ui_host.rs`).
-- `src/core/` — Packet router and `UI_EVT` serializer (`router.rs`).
-- `src/main.rs` — Server entry point and main render/network loop.
+- `src/core/` — Packet router and `UI_EVT` serializer (`router.rs`); the shared server state and the network thread that serves datagrams as they arrive (`server.rs`).
+- `src/main.rs` — Server entry point and window: it starts the network thread and only draws sessions and sends their UI events.
 - `tests/wire_and_policy.rs` — Unit and integration tests for wire encoding, policy enforcement, and file sandboxing.
 
 ## Getting Started

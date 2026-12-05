@@ -1,12 +1,11 @@
 use std::collections::HashMap;
-use std::net::SocketAddrV4;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use thinsrv::config::ServerConfig;
-use thinsrv::core::router::PacketRouter;
+use thinsrv::core::server::{lock_core, spawn_network_thread, NetworkThread, ServerCore};
 use thinsrv::fs::sandbox::ClientFsManager;
-use thinsrv::net::udp::{InboundCheck, UdpBridge};
+use thinsrv::net::udp::UdpBridge;
 use thinsrv::policy::guard::PolicyGuard;
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionStore;
@@ -216,75 +215,19 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
 }
 
 struct ThinServerApp {
-    start_instant: Instant,
-    server_name: String,
-    advertise_port: u16,
-    policy: PolicyGuard,
-    sessions: SessionStore,
-    fs: ClientFsManager,
-    udp: UdpBridge,
+    core: Arc<Mutex<ServerCore>>,
+    // Stops and joins the network thread when the window closes.
+    _net: NetworkThread,
     _choice_groups: HashMap<u16, u32>,
 }
 
 impl eframe::App for ThinServerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let now_ms = self.start_instant.elapsed().as_millis() as u64;
-
-        {
-            let mut router = PacketRouter::with_server_info(
-                &mut self.policy,
-                &mut self.sessions,
-                &mut self.fs,
-                &self.server_name,
-                self.advertise_port,
-            );
-            router.prune_expired_sessions(now_ms);
-        }
-
-        if let Ok(incoming) = self.udp.poll_incoming() {
-            for dgram in incoming {
-                let req_hdr = thinsrv::proto::codec::Header::decode(&dgram.raw)
-                    .ok()
-                    .map(|(hdr, _)| hdr);
-                if let Some(hdr) = &req_hdr {
-                    if hdr.msg_type == THINS_MSG_ACK {
-                        self.udp.handle_ack(hdr.session_id, hdr.seq);
-                        continue;
-                    }
-                    if let InboundCheck::Duplicate(cached) = self.udp.check_inbound(dgram.src, hdr)
-                    {
-                        // A retransmit: answer with the original replies, don't act again.
-                        for (dest, raw) in cached {
-                            let _ = self.udp.resend_raw(dest, &raw);
-                        }
-                        continue;
-                    }
-                }
-
-                let outbound = {
-                    let mut router = PacketRouter::with_server_info(
-                        &mut self.policy,
-                        &mut self.sessions,
-                        &mut self.fs,
-                        &self.server_name,
-                        self.advertise_port,
-                    );
-                    router.handle_datagram(dgram.src, &dgram.raw, now_ms)
-                };
-
-                for pkt in outbound {
-                    let _ = self
-                        .udp
-                        .send_datagram(pkt.dest, &pkt.header, &pkt.payload, now_ms);
-                    if let (Some(hdr), Ok(raw)) = (&req_hdr, pkt.header.encode(&pkt.payload)) {
-                        self.udp.remember_reply(dgram.src, hdr, pkt.dest, raw);
-                    }
-                }
-            }
-        }
-
+        // Datagrams are served by the network thread; the window only draws the
+        // sessions and sends the UI events they produce.
+        let mut core = lock_core(&self.core);
         let mut events_to_send = Vec::new();
-        let session_ids: Vec<u16> = self.sessions.sessions.keys().copied().collect();
+        let session_ids: Vec<u16> = core.sessions.sessions.keys().copied().collect();
 
         egui::CentralPanel::default().show(ctx, |ui| {
             if session_ids.is_empty() {
@@ -294,7 +237,7 @@ impl eframe::App for ThinServerApp {
             }
 
             for sid in session_ids {
-                if let Some(sess) = self.sessions.sessions.get_mut(&sid) {
+                if let Some(sess) = core.sessions.sessions.get_mut(&sid) {
                     let title = sess.window.title.clone();
                     let active_tab = sess.active_tab_id.unwrap_or(0);
                     let mut is_open = true;
@@ -321,16 +264,12 @@ impl eframe::App for ThinServerApp {
             }
         });
 
-        for (owner_ip, reply_port, evt) in events_to_send {
-            let seq = self.udp.alloc_seq(evt.session_id);
-            if let Ok((hdr, payload)) = PacketRouter::encode_ui_event(seq, &evt) {
-                let dest = SocketAddrV4::new(owner_ip, reply_port);
-                let _ = self.udp.send_datagram(dest, &hdr, &payload, now_ms);
-            }
-        }
+        core.send_ui_events(events_to_send);
+        drop(core);
 
-        self.udp.tick_retries(now_ms);
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        // The network thread asks for a redraw when a datagram arrives; this keeps
+        // expired sessions and other slow changes visible.
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
 }
 
@@ -340,7 +279,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     });
 
-    let start_instant = Instant::now();
     let bind_addr = cfg.bind_addr.clone();
     let server_name = cfg.server_name.clone();
     let advertise_port = cfg.advertise_port();
@@ -348,20 +286,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sessions = SessionStore::new();
     let fs = ClientFsManager::from_config(&cfg).map_err(|e| format!("fs init err {e}"))?;
     let udp = UdpBridge::bind(&bind_addr)?;
+    let core = Arc::new(Mutex::new(ServerCore::new(
+        policy,
+        sessions,
+        fs,
+        udp,
+        server_name,
+        advertise_port,
+    )));
 
     let native_options = eframe::NativeOptions::default();
     eframe::run_native(
         "Universal Thin Server",
         native_options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            let net = spawn_network_thread(Arc::clone(&core), Box::new(move || ctx.request_repaint()))?;
             Ok(Box::new(ThinServerApp {
-                start_instant,
-                server_name,
-                advertise_port,
-                policy,
-                sessions,
-                fs,
-                udp,
+                core,
+                _net: net,
                 _choice_groups: HashMap::new(),
             }))
         }),
