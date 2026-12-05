@@ -67,6 +67,21 @@ pub const THINS_MSG_FILE_SETMETA: u8 = 0x4E;
 pub const THINS_MSG_TIME_GET: u8 = 0x50;
 pub const THINS_MSG_TIME_GET_RESP: u8 = 0x51;
 
+// Reserved network proxy message types (0x70..0x7F)
+pub const THINS_MSG_NET_OPEN: u8 = 0x70;
+pub const THINS_MSG_NET_OPEN_RESP: u8 = 0x71;
+pub const THINS_MSG_NET_CLOSE: u8 = 0x72;
+pub const THINS_MSG_NET_READ: u8 = 0x73;
+pub const THINS_MSG_NET_READ_RESP: u8 = 0x74;
+pub const THINS_MSG_NET_WRITE: u8 = 0x75;
+pub const THINS_MSG_NET_WRITE_RESP: u8 = 0x76;
+
+// Reserved serial console message types (0x80..0x8F)
+pub const THINS_MSG_CONSOLE_ATTACH: u8 = 0x80;
+pub const THINS_MSG_CONSOLE_DETACH: u8 = 0x81;
+pub const THINS_MSG_CONSOLE_TX: u8 = 0x82;
+pub const THINS_MSG_CONSOLE_RX: u8 = 0x83;
+
 // Capabilities (SESSION_OPEN_RESP, SERVER_HELLO_RESP)
 pub const THINS_CAP_FILE_OPS: u16 = 1 << 0;
 pub const THINS_CAP_TIME: u16 = 1 << 1;
