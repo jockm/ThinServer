@@ -23,6 +23,31 @@ pub struct ElementRecord {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LongListEntry {
+    pub entry_type: u16,
+    pub attr_flags: u16,
+    pub size: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeGetResp {
+    pub secs_utc: u32,
+    pub millis: u16,
+    pub tz_west: u16,
+    pub tz_minutes: u16,
+    pub dst: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerHelloResp {
+    pub proto_ver: u16,
+    pub capabilities: u16,
+    pub port: u16,
+    pub server_name: String,
+}
+
 pub fn align2(len: usize) -> usize {
     (len + (THINS_WORD_BYTES - 1)) & !(THINS_WORD_BYTES - 1)
 }
@@ -71,6 +96,14 @@ impl<'a> Cursor<'a> {
         self.pos += padded;
         Ok(&slice[..byte_len])
     }
+
+    pub fn read_padded_string(&mut self, byte_len: usize, max_len: usize) -> Result<String, u16> {
+        if byte_len > max_len {
+            return Err(THINS_ERR_BAD_PACKET);
+        }
+        let raw = self.read_padded_bytes(byte_len)?;
+        String::from_utf8(raw.to_vec()).map_err(|_| THINS_ERR_BAD_PACKET)
+    }
 }
 
 pub struct Writer {
@@ -82,6 +115,14 @@ impl Writer {
         Self {
             buf: Vec::with_capacity(cap),
         }
+    }
+
+    pub fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
     }
 
     pub fn write_u8(&mut self, v: u8) {
@@ -181,8 +222,7 @@ pub fn decode_element_record(c: &mut Cursor<'_>) -> Result<ElementRecord, u16> {
         return Err(THINS_ERR_BAD_PACKET);
     }
 
-    let raw_text = c.read_padded_bytes(text_len)?;
-    let text = String::from_utf8(raw_text.to_vec()).map_err(|_| THINS_ERR_BAD_PACKET)?;
+    let text = c.read_padded_string(text_len, THINS_MAX_TEXT_BYTES)?;
 
     Ok(ElementRecord {
         elem_id,
@@ -211,4 +251,89 @@ pub fn encode_element_record(w: &mut Writer, rec: &ElementRecord) -> Result<(), 
     w.write_u16(bytes.len() as u16);
     w.write_padded_bytes(bytes);
     Ok(())
+}
+
+pub fn encode_long_list_entry(w: &mut Writer, entry: &LongListEntry) -> Result<(), u16> {
+    let bytes = entry.name.as_bytes();
+    if bytes.is_empty() || bytes.len() > THINS_MAX_NAME_BYTES {
+        return Err(THINS_ERR_BAD_PACKET);
+    }
+    w.write_u16(entry.entry_type);
+    w.write_u16(entry.attr_flags);
+    w.write_u32_words(entry.size);
+    w.write_u16(bytes.len() as u16);
+    w.write_padded_bytes(bytes);
+    Ok(())
+}
+
+pub fn decode_long_list_entry(c: &mut Cursor<'_>) -> Result<LongListEntry, u16> {
+    let entry_type = c.read_u16()?;
+    let attr_flags = c.read_u16()?;
+    let size = c.read_u32_words()?;
+    let name_len = c.read_u16()? as usize;
+    if name_len == 0 || name_len > THINS_MAX_NAME_BYTES {
+        return Err(THINS_ERR_BAD_PACKET);
+    }
+    let name = c.read_padded_string(name_len, THINS_MAX_NAME_BYTES)?;
+    Ok(LongListEntry {
+        entry_type,
+        attr_flags,
+        size,
+        name,
+    })
+}
+
+pub fn encode_time_get_resp(t: &TimeGetResp) -> Vec<u8> {
+    let mut w = Writer::new(12);
+    w.write_u32_words(t.secs_utc);
+    w.write_u16(t.millis);
+    w.write_u16(t.tz_west);
+    w.write_u16(t.tz_minutes);
+    w.write_u16(t.dst);
+    w.into_bytes()
+}
+
+pub fn decode_time_get_resp(payload: &[u8]) -> Result<TimeGetResp, u16> {
+    let mut c = Cursor::new(payload);
+    let secs_utc = c.read_u32_words()?;
+    let millis = c.read_u16()?;
+    let tz_west = c.read_u16()?;
+    let tz_minutes = c.read_u16()?;
+    let dst = c.read_u16()?;
+    Ok(TimeGetResp {
+        secs_utc,
+        millis,
+        tz_west,
+        tz_minutes,
+        dst,
+    })
+}
+
+pub fn encode_server_hello_resp(r: &ServerHelloResp) -> Result<Vec<u8>, u16> {
+    let bytes = r.server_name.as_bytes();
+    if bytes.len() > THINS_MAX_SERVER_NAME_BYTES {
+        return Err(THINS_ERR_BAD_PACKET);
+    }
+    let mut w = Writer::new(8 + align2(bytes.len()));
+    w.write_u16(r.proto_ver);
+    w.write_u16(r.capabilities);
+    w.write_u16(r.port);
+    w.write_u16(bytes.len() as u16);
+    w.write_padded_bytes(bytes);
+    Ok(w.into_bytes())
+}
+
+pub fn decode_server_hello_resp(payload: &[u8]) -> Result<ServerHelloResp, u16> {
+    let mut c = Cursor::new(payload);
+    let proto_ver = c.read_u16()?;
+    let capabilities = c.read_u16()?;
+    let port = c.read_u16()?;
+    let name_len = c.read_u16()? as usize;
+    let server_name = c.read_padded_string(name_len, THINS_MAX_SERVER_NAME_BYTES)?;
+    Ok(ServerHelloResp {
+        proto_ver,
+        capabilities,
+        port,
+        server_name,
+    })
 }

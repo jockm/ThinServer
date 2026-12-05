@@ -1,22 +1,30 @@
 pub const THINS_PROTO_VER: u8 = 1;
 pub const THINS_WORD_BYTES: usize = 2;
-pub const THINS_HEADER_BYTES: usize = 12; // Six u16 words
-pub const THINS_ELEM_FIXED_BYTES: usize = 18; // Nine u16 words before packed text
+pub const THINS_HEADER_BYTES: usize = 12;
+pub const THINS_ELEM_FIXED_BYTES: usize = 18;
 
-// MTU-safe and 16-bit client guardrails (tune as needed)
+// MTU-safe and 16-bit client guardrails
 pub const THINS_MAX_PAYLOAD_BYTES: usize = 1024;
+pub const THINS_MAX_TITLE_BYTES: usize = 64;
 pub const THINS_MAX_TEXT_BYTES: usize = 128;
 pub const THINS_MAX_PATH_BYTES: usize = 256;
+pub const THINS_MAX_NAME_BYTES: usize = 255;
+pub const THINS_MAX_SERVER_NAME_BYTES: usize = 64;
 pub const THINS_MAX_ELEMS_PER_MSG: usize = 32;
-pub const THINS_MAX_LIST_ENTRIES_PER_MSG: usize = 16;
+pub const THINS_MAX_LIST_ENTRIES_PER_MSG: usize = 24;
 pub const THINS_LIST_ENTRY_NAME_BYTES: usize = 32;
-pub const THINS_LIST_ENTRY_BYTES: usize = 40; // 4 u16s + u32 size + 32-byte name
+pub const THINS_LIST_ENTRY_BYTES: usize = 40;
+pub const THINS_LOG_HARD_MAX_BYTES: usize = 32768;
 
 // Header flags (u16)
 pub const THINS_FLAG_ACK_REQ: u16 = 1 << 0;
 pub const THINS_FLAG_IS_REPLY: u16 = 1 << 1;
 pub const THINS_FLAG_MORE: u16 = 1 << 2;
 pub const THINS_FLAG_EOF: u16 = 1 << 3;
+
+// Discovery & non-session messages (0x00..0x0F)
+pub const THINS_MSG_SERVER_HELLO: u8 = 0x01;
+pub const THINS_MSG_SERVER_HELLO_RESP: u8 = 0x02;
 
 // Session & tab message types (0x10..0x1F)
 pub const THINS_MSG_SESSION_OPEN: u8 = 0x10;
@@ -50,6 +58,23 @@ pub const THINS_MSG_FILE_WRITE: u8 = 0x47;
 pub const THINS_MSG_FILE_WRITE_RESP: u8 = 0x48;
 pub const THINS_MSG_FILE_LIST: u8 = 0x49;
 pub const THINS_MSG_FILE_LIST_RESP: u8 = 0x4A;
+pub const THINS_MSG_FILE_DELETE: u8 = 0x4B;
+pub const THINS_MSG_FILE_RENAME: u8 = 0x4C;
+pub const THINS_MSG_DIR_CREATE: u8 = 0x4D;
+pub const THINS_MSG_FILE_SETMETA: u8 = 0x4E;
+
+// Time message types (0x50..0x5F)
+pub const THINS_MSG_TIME_GET: u8 = 0x50;
+pub const THINS_MSG_TIME_GET_RESP: u8 = 0x51;
+
+// Capabilities (SESSION_OPEN_RESP, SERVER_HELLO_RESP)
+pub const THINS_CAP_FILE_OPS: u16 = 1 << 0;
+pub const THINS_CAP_TIME: u16 = 1 << 1;
+pub const THINS_CAP_LONG_NAMES: u16 = 1 << 2;
+pub const THINS_CAP_META: u16 = 1 << 3;
+pub const THINS_CAP_HELLO: u16 = 1 << 4;
+pub const THINS_CAP_NET_PROXY: u16 = 1 << 5;
+pub const THINS_CAP_CONSOLE: u16 = 1 << 6;
 
 // Toolkit-agnostic UI element types (u16)
 pub const THINS_TYPE_NONE: u16 = 0;
@@ -64,16 +89,24 @@ pub const THINS_TYPE_DIVIDER: u16 = 8;
 pub const THINS_TYPE_GROUP: u16 = 9;
 pub const THINS_TYPE_LOG: u16 = 10;
 
-// Log view operations (encoded in aux0 on LOG element / update)
+// Log operations (aux0 on THINS_TYPE_LOG)
 pub const THINS_LOG_SET: u16 = 0;
 pub const THINS_LOG_APPEND: u16 = 1;
 pub const THINS_LOG_CLEAR: u16 = 2;
-pub const THINS_LOG_HARD_MAX_BYTES: usize = 32768;
 
 // UI element flags (u16)
 pub const THINS_ELEM_FLAG_DISABLED: u16 = 1 << 0;
 pub const THINS_ELEM_FLAG_HIDDEN: u16 = 1 << 1;
 pub const THINS_ELEM_FLAG_READONLY: u16 = 1 << 2;
+pub const THINS_ELEM_FLAG_HIGHLIGHT: u16 = 1 << 3;
+
+// UI element update mask bits
+pub const THINS_ELEM_UPD_TEXT: u16 = 1 << 0;
+pub const THINS_ELEM_UPD_VAL: u16 = 1 << 1;
+pub const THINS_ELEM_UPD_FLAGS: u16 = 1 << 2;
+pub const THINS_ELEM_UPD_AUX: u16 = 1 << 3;
+pub const THINS_ELEM_UPD_TOOLTIP: u16 = 1 << 4;
+pub const THINS_ELEM_UPD_ALT_TEXT: u16 = 1 << 5;
 
 // Toolkit-agnostic layout hints (u16)
 pub const THINS_HINT_AUTO: u16 = 0;
@@ -86,12 +119,39 @@ pub const THINS_LAYOUT_AUTO: u16 = 0;
 pub const THINS_LAYOUT_COLS: u16 = 1;
 pub const THINS_LAYOUT_ROWS: u16 = 2;
 
+// Session & tab flags
+pub const THINS_SESS_FLAG_ALLOW_TAKEOVER: u16 = 1 << 0;
+pub const THINS_TAB_FLAG_SELECT_NOW: u16 = 1 << 0;
+pub const THINS_TAB_FLAG_CLEAR_EXISTING: u16 = 1 << 1;
+
 // UI event types (u16)
 pub const THINS_EVT_CLICK: u16 = 1;
 pub const THINS_EVT_CHANGE: u16 = 2;
 pub const THINS_EVT_SUBMIT: u16 = 3;
 pub const THINS_EVT_TAB_SELECT: u16 = 4;
 pub const THINS_EVT_WINDOW_CLOSE: u16 = 5;
+
+// File open, entry, attribute, listing & mutation flags
+pub const THINS_OPEN_READ: u16 = 1 << 0;
+pub const THINS_OPEN_WRITE: u16 = 1 << 1;
+pub const THINS_OPEN_CREATE: u16 = 1 << 2;
+pub const THINS_OPEN_TRUNC: u16 = 1 << 3;
+
+pub const THINS_ENTRY_FILE: u16 = 1;
+pub const THINS_ENTRY_DIR: u16 = 2;
+
+pub const THINS_ATTR_READONLY: u16 = 1 << 0;
+
+pub const THINS_LIST_FLAG_DIRS_ONLY: u16 = 1 << 0;
+pub const THINS_LIST_FLAG_FILES_ONLY: u16 = 1 << 1;
+pub const THINS_LIST_FLAG_LONG_NAMES: u16 = 1 << 2;
+pub const THINS_LIST_RESP_HAS_MORE: u16 = 1 << 0;
+
+pub const THINS_DELETE_DIR: u16 = 1 << 0;
+pub const THINS_RENAME_REPLACE: u16 = 1 << 0;
+pub const THINS_DIR_PARENTS: u16 = 1 << 0;
+pub const THINS_META_ATTR: u16 = 1 << 0;
+pub const THINS_META_MTIME: u16 = 1 << 1;
 
 // Policy & protocol status/error codes (u16; 0 = OK)
 pub const THINS_OK: u16 = 0;
@@ -107,3 +167,7 @@ pub const THINS_ERR_BAD_HANDLE: u16 = 9;
 pub const THINS_ERR_ACCESS_DENIED: u16 = 10;
 pub const THINS_ERR_NOT_FOUND: u16 = 11;
 pub const THINS_ERR_IO_ERROR: u16 = 12;
+pub const THINS_ERR_EXISTS: u16 = 13;
+pub const THINS_ERR_NOT_EMPTY: u16 = 14;
+pub const THINS_ERR_IN_USE: u16 = 15;
+pub const THINS_ERR_WRONG_TYPE: u16 = 16;

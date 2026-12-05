@@ -10,12 +10,13 @@ use thinsrv::net::udp::UdpBridge;
 use thinsrv::policy::guard::PolicyGuard;
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionStore;
+use thinsrv::ui::types::{LayoutHint, TabLayoutMode, UiEvent};
 use thinsrv::ui::ui_host::{UiBackend, UiHost};
-use thinsrv::ui::types::{LayoutHint, TabLayoutMode};
 
 struct EguiBackendAdapter<'a> {
     ui: &'a mut egui::Ui,
     active_hint: LayoutHint,
+    last_rect: Option<egui::Rect>,
 }
 
 impl<'a> EguiBackendAdapter<'a> {
@@ -23,6 +24,7 @@ impl<'a> EguiBackendAdapter<'a> {
         Self {
             ui,
             active_hint: LayoutHint::Auto,
+            last_rect: None,
         }
     }
 }
@@ -41,7 +43,9 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
     fn end_window(&mut self) {}
 
     fn tab_button(&mut self, _tab_id: u16, title: &str, is_active: bool) -> bool {
-        self.ui.selectable_label(is_active, title).clicked()
+        let resp = self.ui.selectable_label(is_active, title);
+        self.last_rect = Some(resp.rect);
+        resp.clicked()
     }
 
     fn begin_layout_row(&mut self, _mode: TabLayoutMode, _arg0: u16, hint: LayoutHint) {
@@ -58,13 +62,14 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
     }
 
     fn draw_label(&mut self, text: &str, disabled: bool) {
-        self.ui.add_enabled(!disabled, egui::Label::new(text));
+        let resp = self.ui.add_enabled(!disabled, egui::Label::new(text));
+        self.last_rect = Some(resp.rect);
     }
 
     fn draw_button(&mut self, _elem_id: u16, text: &str, disabled: bool) -> bool {
-        self.ui
-            .add_enabled(!disabled, egui::Button::new(text))
-            .clicked()
+        let resp = self.ui.add_enabled(!disabled, egui::Button::new(text));
+        self.last_rect = Some(resp.rect);
+        resp.clicked()
     }
 
     fn draw_toggle(
@@ -78,6 +83,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         let resp = self
             .ui
             .add_enabled(!disabled, egui::Checkbox::new(&mut val, text));
+        self.last_rect = Some(resp.rect);
         if resp.changed() {
             Some(val)
         } else {
@@ -95,6 +101,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         let resp = self
             .ui
             .add_enabled(!disabled, egui::RadioButton::new(selected, text));
+        self.last_rect = Some(resp.rect);
         if resp.clicked() {
             Some(true)
         } else {
@@ -105,7 +112,8 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
     fn draw_gauge(&mut self, text: &str, val: u32, min_v: u32, max_v: u32) {
         let span = max_v.saturating_sub(min_v).max(1) as f32;
         let frac = (val.saturating_sub(min_v) as f32 / span).clamp(0.0, 1.0);
-        self.ui.add(egui::ProgressBar::new(frac).text(text));
+        let resp = self.ui.add(egui::ProgressBar::new(frac).text(text));
+        self.last_rect = Some(resp.rect);
     }
 
     fn draw_slider(
@@ -123,6 +131,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         let resp = self
             .ui
             .add_enabled(!disabled, egui::Slider::new(&mut v, lo..=hi).text(text));
+        self.last_rect = Some(resp.rect);
         if resp.changed() {
             Some(v)
         } else {
@@ -140,6 +149,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         let resp = self
             .ui
             .add_enabled(!disabled, egui::TextEdit::singleline(text));
+        self.last_rect = Some(resp.rect);
         if text.len() > max_len as usize {
             text.truncate(max_len as usize);
         }
@@ -149,21 +159,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         )
     }
 
-    fn draw_divider(&mut self) {
-        self.ui.separator();
-    }
-
-    fn draw_group_begin(&mut self, title: &str, _cols_or_arg: u16) {
-        self.ui.group(|ui| {
-            if !title.is_empty() {
-                ui.strong(title);
-            }
-        });
-    }
-
-    fn draw_group_end(&mut self) {}
-
-    fn draw_log(&mut self, elem_id: u16, text: &str, min_height: u16, max_height: u16) {
+    fn draw_log(&mut self, elem_id: u16, text: &str, max_height: u16, min_height: u16) {
         let effective_max = if max_height < min_height && max_height > 0 {
             min_height
         } else {
@@ -176,17 +172,53 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         if min_height > 0 {
             area = area.min_scrolled_height(min_height as f32);
         }
-        area.show(self.ui, |sui| {
+        let out = area.show(self.ui, |sui| {
             if min_height > 0 {
                 sui.set_min_height(min_height as f32);
             }
             sui.add(egui::TextEdit::multiline(&mut text.to_string()).interactive(false));
         });
+        self.last_rect = Some(out.inner_rect);
+    }
+
+    fn draw_divider(&mut self) {
+        let resp = self.ui.separator();
+        self.last_rect = Some(resp.rect);
+    }
+
+    fn draw_group_begin(&mut self, title: &str, _cols_or_arg: u16) {
+        let resp = self.ui.group(|ui| {
+            if !title.is_empty() {
+                ui.strong(title);
+            }
+        });
+        self.last_rect = Some(resp.response.rect);
+    }
+
+    fn draw_group_end(&mut self) {}
+
+    fn apply_accessibility(&mut self, tooltip: &str, alt_text: &str) {
+        let Some(rect) = self.last_rect else {
+            return;
+        };
+        let hover = if !tooltip.is_empty() {
+            tooltip
+        } else {
+            alt_text
+        };
+        if !hover.is_empty() {
+            let resp = self
+                .ui
+                .interact(rect, self.ui.next_auto_id(), egui::Sense::hover());
+            let _ = resp.on_hover_text(hover);
+        }
     }
 }
 
 struct ThinServerApp {
     start_instant: Instant,
+    server_name: String,
+    advertise_port: u16,
     policy: PolicyGuard,
     sessions: SessionStore,
     fs: ClientFsManager,
@@ -199,7 +231,13 @@ impl eframe::App for ThinServerApp {
         let now_ms = self.start_instant.elapsed().as_millis() as u64;
 
         {
-            let mut router = PacketRouter::new(&mut self.policy, &mut self.sessions, &mut self.fs);
+            let mut router = PacketRouter::with_server_info(
+                &mut self.policy,
+                &mut self.sessions,
+                &mut self.fs,
+                &self.server_name,
+                self.advertise_port,
+            );
             router.prune_expired_sessions(now_ms);
         }
 
@@ -216,8 +254,13 @@ impl eframe::App for ThinServerApp {
                 }
 
                 let outbound = {
-                    let mut router =
-                        PacketRouter::new(&mut self.policy, &mut self.sessions, &mut self.fs);
+                    let mut router = PacketRouter::with_server_info(
+                        &mut self.policy,
+                        &mut self.sessions,
+                        &mut self.fs,
+                        &self.server_name,
+                        self.advertise_port,
+                    );
                     router.handle_datagram(dgram.src, &dgram.raw, now_ms)
                 };
 
@@ -242,6 +285,7 @@ impl eframe::App for ThinServerApp {
             for sid in session_ids {
                 if let Some(sess) = self.sessions.sessions.get_mut(&sid) {
                     let title = sess.window.title.clone();
+                    let active_tab = sess.active_tab_id.unwrap_or(0);
                     let mut is_open = true;
                     egui::Window::new(format!("{title} (Session {sid})"))
                         .open(&mut is_open)
@@ -250,9 +294,9 @@ impl eframe::App for ThinServerApp {
                             UiHost::render_session(&mut adapter, sess);
                         });
                     if !is_open {
-                        sess.push_event(thinsrv::ui::types::UiEvent {
+                        sess.push_event(UiEvent {
                             session_id: sid,
-                            tab_id: 0,
+                            tab_id: active_tab,
                             elem_id: 0,
                             evt_type: THINS_EVT_WINDOW_CLOSE,
                             val: 0,
@@ -287,6 +331,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let start_instant = Instant::now();
     let bind_addr = cfg.bind_addr.clone();
+    let server_name = cfg.server_name.clone();
+    let advertise_port = cfg.advertise_port();
     let policy = PolicyGuard::new(cfg.to_policy_config());
     let sessions = SessionStore::new();
     let fs = ClientFsManager::from_config(&cfg).map_err(|e| format!("fs init err {e}"))?;
@@ -299,6 +345,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |_cc| {
             Ok(Box::new(ThinServerApp {
                 start_instant,
+                server_name,
+                advertise_port,
                 policy,
                 sessions,
                 fs,

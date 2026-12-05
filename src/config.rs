@@ -34,6 +34,7 @@ pub struct ServerConfig {
     pub enforce_allowlist: bool,
     pub default_root_dir: PathBuf,
     pub default_read_only: bool,
+    pub server_name: String,
     pub max_sessions: usize,
     pub max_tabs_per_session: usize,
     pub max_elems_per_tab: usize,
@@ -50,6 +51,7 @@ impl Default for ServerConfig {
             enforce_allowlist: true,
             default_root_dir: PathBuf::from("./thinsrv_root"),
             default_read_only: false,
+            server_name: "ThinServer".to_string(),
             max_sessions: 32,
             max_tabs_per_session: 16,
             max_elems_per_tab: 128,
@@ -106,6 +108,13 @@ impl ServerConfig {
             }
             None => Ok(Self::default()),
         }
+    }
+
+    pub fn advertise_port(&self) -> u16 {
+        self.bind_addr
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            .unwrap_or(9000)
     }
 
     pub fn to_policy_config(&self) -> PolicyConfig {

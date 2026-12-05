@@ -2,9 +2,6 @@ use crate::proto::constants::*;
 use crate::state::session::SessionState;
 use crate::ui::types::{ElementKind, LayoutHint, TabLayoutMode, UiElement, UiEvent};
 
-/// Abstract sink for emitting egui draw/layout operations.
-/// Back this with concrete egui FFI bindings (e.g. `nk_begin`, `nk_layout_row_*`,
-/// `nk_button_label`, `nk_slider_float`, etc.) on macOS/Linux/Windows.
 pub trait UiBackend {
     fn begin_window(
         &mut self,
@@ -46,11 +43,12 @@ pub trait UiBackend {
         text: &mut String,
         max_len: u16,
         disabled: bool,
-    ) -> (bool, bool); // (changed, submitted)
+    ) -> (bool, bool);
+    fn draw_log(&mut self, elem_id: u16, text: &str, max_height: u16, min_height: u16);
     fn draw_divider(&mut self);
     fn draw_group_begin(&mut self, title: &str, cols_or_arg: u16);
     fn draw_group_end(&mut self);
-    fn draw_log(&mut self, elem_id: u16, text: &str, min_height: u16, max_height: u16);
+    fn apply_accessibility(&mut self, tooltip: &str, alt_text: &str);
 }
 
 pub struct UiHost;
@@ -67,7 +65,6 @@ impl UiHost {
             return;
         }
 
-        // 1. Render tab bar for this session's window
         let tab_ids: Vec<u16> = session.tabs.keys().copied().collect();
         let current_active = session.active_tab_id;
         let mut clicked_tab: Option<u16> = None;
@@ -95,7 +92,6 @@ impl UiHost {
             });
         }
 
-        // 2. Render active tab's display list
         let active_id = match session.active_tab_id {
             Some(id) => id,
             None => {
@@ -132,10 +128,20 @@ impl UiHost {
             match elem.kind {
                 ElementKind::None => {}
                 ElementKind::Label => {
-                    backend.draw_label(&elem.text, disabled);
+                    let shown = if elem.text.is_empty() && !elem.alt_text.is_empty() {
+                        elem.alt_text.as_str()
+                    } else {
+                        elem.text.as_str()
+                    };
+                    backend.draw_label(shown, disabled);
                 }
                 ElementKind::Button => {
-                    if backend.draw_button(elem.elem_id, &elem.text, disabled) && !disabled {
+                    let shown = if elem.text.is_empty() && !elem.alt_text.is_empty() {
+                        elem.alt_text.as_str()
+                    } else {
+                        elem.text.as_str()
+                    };
+                    if backend.draw_button(elem.elem_id, shown, disabled) && !disabled {
                         emitted.push(UiEvent {
                             session_id: sid,
                             tab_id: active_id,
@@ -245,13 +251,13 @@ impl UiHost {
                         }
                     }
                 }
-                ElementKind::Divider => {
-                    backend.draw_divider();
-                }
                 ElementKind::Log => {
                     let min_h = (elem.val & 0xFFFF) as u16;
                     let max_h = if elem.aux1 == 0 { 220 } else { elem.aux1 };
-                    backend.draw_log(elem.elem_id, &elem.text, min_h, max_h);
+                    backend.draw_log(elem.elem_id, &elem.text, max_h, min_h);
+                }
+                ElementKind::Divider => {
+                    backend.draw_divider();
                 }
                 ElementKind::Group => {
                     if elem.val != 0 {
@@ -260,6 +266,10 @@ impl UiHost {
                         backend.draw_group_end();
                     }
                 }
+            }
+
+            if !elem.tooltip.is_empty() || !elem.alt_text.is_empty() {
+                backend.apply_accessibility(&elem.tooltip, &elem.alt_text);
             }
 
             backend.end_layout_row();

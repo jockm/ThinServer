@@ -99,6 +99,8 @@ pub struct UiElement {
     pub aux0: u16,
     pub aux1: u16,
     pub text: String,
+    pub tooltip: String,
+    pub alt_text: String,
 }
 
 impl UiElement {
@@ -116,6 +118,8 @@ impl UiElement {
             aux0: rec.aux0,
             aux1: rec.aux1,
             text: rec.text,
+            tooltip: String::new(),
+            alt_text: String::new(),
         })
     }
 

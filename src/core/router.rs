@@ -1,16 +1,23 @@
 use std::net::SocketAddrV4;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::fs::sandbox::{
-    ClientFsManager, THINS_LIST_FLAG_DIRS_ONLY, THINS_LIST_FLAG_FILES_ONLY, THINS_OPEN_CREATE,
-    THINS_OPEN_READ, THINS_OPEN_TRUNC, THINS_OPEN_WRITE,
-};
+use crate::fs::sandbox::ClientFsManager;
 use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::{
-    decode_element_record, encode_element_record, Cursor, ElementRecord, Header, Writer,
+    decode_element_record, encode_element_record, encode_server_hello_resp, encode_time_get_resp,
+    Cursor, ElementRecord, Header, ServerHelloResp, TimeGetResp, Writer,
 };
 use crate::proto::constants::*;
 use crate::state::session::{SessionStore, THINS_TAB_FLAG_CLEAR_EXISTING, THINS_TAB_FLAG_SELECT_NOW};
 use crate::ui::types::{TabLayoutMode, UiEvent};
+
+pub fn advertised_capabilities() -> u16 {
+    THINS_CAP_FILE_OPS
+        | THINS_CAP_TIME
+        | THINS_CAP_LONG_NAMES
+        | THINS_CAP_META
+        | THINS_CAP_HELLO
+}
 
 pub struct OutboundPacket {
     pub dest: SocketAddrV4,
@@ -22,6 +29,8 @@ pub struct PacketRouter<'a> {
     pub policy: &'a mut PolicyGuard,
     pub sessions: &'a mut SessionStore,
     pub fs: &'a mut ClientFsManager,
+    pub server_name: &'a str,
+    pub advertise_port: u16,
 }
 
 impl<'a> PacketRouter<'a> {
@@ -34,6 +43,24 @@ impl<'a> PacketRouter<'a> {
             policy,
             sessions,
             fs,
+            server_name: "ThinServer",
+            advertise_port: 9000,
+        }
+    }
+
+    pub fn with_server_info(
+        policy: &'a mut PolicyGuard,
+        sessions: &'a mut SessionStore,
+        fs: &'a mut ClientFsManager,
+        server_name: &'a str,
+        advertise_port: u16,
+    ) -> Self {
+        Self {
+            policy,
+            sessions,
+            fs,
+            server_name,
+            advertise_port,
         }
     }
 
@@ -82,6 +109,11 @@ impl<'a> PacketRouter<'a> {
         let mut out = Vec::new();
 
         if let Err(err) = self.policy.check_ip(*src.ip()) {
+            if let Ok((hdr, _)) = Header::decode(raw) {
+                if hdr.msg_type == THINS_MSG_SERVER_HELLO {
+                    return out;
+                }
+            }
             let dummy = Header {
                 version: THINS_PROTO_VER,
                 msg_type: THINS_MSG_ERROR,
@@ -148,6 +180,40 @@ impl<'a> PacketRouter<'a> {
         let port = src.port();
 
         match hdr.msg_type {
+            THINS_MSG_SERVER_HELLO => {
+                let resp_payload = encode_server_hello_resp(&ServerHelloResp {
+                    proto_ver: THINS_PROTO_VER as u16,
+                    capabilities: advertised_capabilities(),
+                    port: self.advertise_port,
+                    server_name: self.server_name.to_string(),
+                })?;
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_SERVER_HELLO_RESP, THINS_OK, 0),
+                    payload: resp_payload,
+                }))
+            }
+
+            THINS_MSG_TIME_GET => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                let secs_utc = now.as_secs().min(u32::MAX as u64) as u32;
+                let millis = now.subsec_millis() as u16;
+                let resp_payload = encode_time_get_resp(&TimeGetResp {
+                    secs_utc,
+                    millis,
+                    tz_west: 0,
+                    tz_minutes: 0,
+                    dst: 0,
+                });
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_TIME_GET_RESP, THINS_OK, 0),
+                    payload: resp_payload,
+                }))
+            }
+
             THINS_MSG_SESSION_OPEN => {
                 let mut c = Cursor::new(payload);
                 let session_flags = c.read_u16()?;
@@ -180,7 +246,7 @@ impl<'a> PacketRouter<'a> {
                 w.write_u16(self.policy.config.max_tabs_per_session as u16);
                 w.write_u16(self.policy.config.max_elems_per_tab as u16);
                 w.write_u16(1u16);
-                w.write_u16(0u16);
+                w.write_u16(advertised_capabilities());
 
                 Ok(Some(OutboundPacket {
                     dest: src,
@@ -232,7 +298,7 @@ impl<'a> PacketRouter<'a> {
                     self.policy,
                     tab_id,
                     title,
-                    tab_flags & !THINS_TAB_FLAG_SELECT_NOW,
+                    tab_flags,
                     layout_mode,
                     layout_arg0,
                 )?;
@@ -427,10 +493,11 @@ impl<'a> PacketRouter<'a> {
                     String::from_utf8(raw_path.to_vec()).map_err(|_| THINS_ERR_BAD_PACKET)?;
                 let info = self.fs.for_ip_mut(ip).stat(&path_str)?;
 
-                let mut w = Writer::new(8);
+                let mut w = Writer::new(12);
                 w.write_u16(info.entry_type);
                 w.write_u16(info.attr_flags);
                 w.write_u32_words(info.size);
+                w.write_u32_words(info.mtime_secs);
 
                 Ok(Some(OutboundPacket {
                     dest: src,
@@ -448,7 +515,10 @@ impl<'a> PacketRouter<'a> {
                 let req_len = c.read_u16()?;
                 let offset = c.read_u32_words()?;
 
-                let (data, eof) = self.fs.for_ip_mut(ip).read(hdr.session_id, handle, offset, req_len)?;
+                let (data, eof) = self
+                    .fs
+                    .for_ip_mut(ip)
+                    .read(hdr.session_id, handle, offset, req_len)?;
                 let mut w = Writer::new(8 + data.len() + 2);
                 w.write_u16(handle);
                 w.write_u16(data.len() as u16);
@@ -478,7 +548,10 @@ impl<'a> PacketRouter<'a> {
                 let offset = c.read_u32_words()?;
                 let data = c.read_padded_bytes(data_len)?;
 
-                let written = self.fs.for_ip_mut(ip).write(hdr.session_id, handle, offset, data)?;
+                let written = self
+                    .fs
+                    .for_ip_mut(ip)
+                    .write(hdr.session_id, handle, offset, data)?;
                 let mut w = Writer::new(8);
                 w.write_u16(handle);
                 w.write_u16(written);
@@ -503,16 +576,22 @@ impl<'a> PacketRouter<'a> {
                 if path_len > THINS_MAX_PATH_BYTES {
                     return Err(THINS_ERR_BAD_PACKET);
                 }
-                if (list_flags & !(THINS_LIST_FLAG_DIRS_ONLY | THINS_LIST_FLAG_FILES_ONLY)) != 0 {
+                let allowed = THINS_LIST_FLAG_DIRS_ONLY
+                    | THINS_LIST_FLAG_FILES_ONLY
+                    | THINS_LIST_FLAG_LONG_NAMES;
+                if (list_flags & !allowed) != 0 {
                     return Err(THINS_ERR_BAD_PACKET);
                 }
                 let raw_path = c.read_padded_bytes(path_len)?;
                 let path_str =
                     String::from_utf8(raw_path.to_vec()).map_err(|_| THINS_ERR_BAD_PACKET)?;
 
-                let page = self
-                    .fs
-                    .for_ip_mut(ip).list_paginated(&path_str, start_idx, max_entries, list_flags)?;
+                let page = self.fs.for_ip_mut(ip).list_paginated(
+                    &path_str,
+                    start_idx,
+                    max_entries,
+                    list_flags,
+                )?;
 
                 let mut w = Writer::new(6 + page.encoded_entries.len());
                 w.write_u16(page.next_idx);
@@ -524,6 +603,102 @@ impl<'a> PacketRouter<'a> {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_FILE_LIST_RESP, THINS_OK, 0),
                     payload: w.into_bytes(),
+                }))
+            }
+
+            THINS_MSG_FILE_DELETE => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let delete_flags = c.read_u16()?;
+                let path_len = c.read_u16()? as usize;
+                if (delete_flags & !THINS_DELETE_DIR) != 0 {
+                    return Err(THINS_ERR_BAD_PACKET);
+                }
+                let path_str = c.read_padded_string(path_len, THINS_MAX_PATH_BYTES)?;
+
+                self.fs
+                    .for_ip_mut(ip)
+                    .delete(&path_str, (delete_flags & THINS_DELETE_DIR) != 0)?;
+
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_FILE_RENAME => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let rename_flags = c.read_u16()?;
+                let from_len = c.read_u16()? as usize;
+                let to_len = c.read_u16()? as usize;
+                let _reserved = c.read_u16()?;
+                if (rename_flags & !THINS_RENAME_REPLACE) != 0 {
+                    return Err(THINS_ERR_BAD_PACKET);
+                }
+                let from_str = c.read_padded_string(from_len, THINS_MAX_PATH_BYTES)?;
+                let to_str = c.read_padded_string(to_len, THINS_MAX_PATH_BYTES)?;
+
+                self.fs.for_ip_mut(ip).rename(
+                    &from_str,
+                    &to_str,
+                    (rename_flags & THINS_RENAME_REPLACE) != 0,
+                )?;
+
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_DIR_CREATE => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let dir_flags = c.read_u16()?;
+                let path_len = c.read_u16()? as usize;
+                if (dir_flags & !THINS_DIR_PARENTS) != 0 {
+                    return Err(THINS_ERR_BAD_PACKET);
+                }
+                let path_str = c.read_padded_string(path_len, THINS_MAX_PATH_BYTES)?;
+
+                self.fs
+                    .for_ip_mut(ip)
+                    .create_dir(&path_str, (dir_flags & THINS_DIR_PARENTS) != 0)?;
+
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_FILE_SETMETA => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let meta_mask = c.read_u16()?;
+                let attr_flags = c.read_u16()?;
+                let mtime_secs = c.read_u32_words()?;
+                let path_len = c.read_u16()? as usize;
+                let path_str = c.read_padded_string(path_len, THINS_MAX_PATH_BYTES)?;
+
+                self.fs
+                    .for_ip_mut(ip)
+                    .set_meta(&path_str, meta_mask, attr_flags, mtime_secs)?;
+
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
                 }))
             }
 

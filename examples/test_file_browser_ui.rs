@@ -1,257 +1,148 @@
-use std::collections::HashMap;
-use std::net::{SocketAddrV4, UdpSocket};
-use std::time::Duration;
+use std::net::UdpSocket;
+use std::time::{Duration, Instant};
 
-use thinsrv::fs::sandbox::{THINS_ENTRY_FILE, THINS_LIST_RESP_HAS_MORE, THINS_OPEN_READ};
-use thinsrv::proto::codec::{encode_element_record, Cursor, ElementRecord, Header, Writer};
+use thinsrv::proto::codec::{Cursor, ElementRecord, Header, Writer, encode_element_record};
 use thinsrv::proto::constants::*;
-use thinsrv::state::session::THINS_ELEM_UPD_TEXT;
 
-fn send_pkt(
+fn send_recv(
     sock: &UdpSocket,
-    server: SocketAddrV4,
+    sid: u16,
+    seq: &mut u16,
     msg_type: u8,
-    flags: u16,
-    session_id: u16,
-    seq: u16,
     payload: &[u8],
-) -> Result<(), String> {
+) -> Result<(Header, Vec<u8>), String> {
     let hdr = Header {
         version: THINS_PROTO_VER,
         msg_type,
-        flags,
-        session_id,
-        seq,
+        flags: 0,
+        session_id: sid,
+        seq: *seq,
         payload_len: payload.len() as u16,
         status: THINS_OK,
     };
-    let raw = hdr.encode(payload).map_err(|e| format!("encode err {e}"))?;
-    sock.send_to(&raw, server)
-        .map_err(|e| format!("send err {e}"))?;
-    Ok(())
-}
+    *seq = seq.wrapping_add(1);
+    let wire = hdr.encode(payload).map_err(|e| format!("encode {e}"))?;
+    sock.send(&wire).map_err(|e| format!("send {e}"))?;
 
-fn recv_pkt(sock: &UdpSocket) -> Result<(Header, Vec<u8>), String> {
-    let mut buf = vec![0u8; THINS_HEADER_BYTES + THINS_MAX_PAYLOAD_BYTES + 64];
-    let (len, _) = sock
-        .recv_from(&mut buf)
-        .map_err(|e| format!("recv err {e}"))?;
-    let (hdr, payload) = Header::decode(&buf[..len]).map_err(|e| format!("decode err {e}"))?;
-    Ok((hdr, payload.to_vec()))
-}
-
-fn read_file_readonly(
-    sock: &UdpSocket,
-    server: SocketAddrV4,
-    session_id: u16,
-    seq: &mut u16,
-    filename: &str,
-) -> String {
-    let mut ow = Writer::new(8 + filename.len());
-    ow.write_u16(THINS_OPEN_READ);
-    ow.write_u16(filename.len() as u16);
-    ow.write_padded_bytes(filename.as_bytes());
-    if send_pkt(
-        sock,
-        server,
-        THINS_MSG_FILE_OPEN,
-        0,
-        session_id,
-        *seq,
-        &ow.into_bytes(),
-    )
-    .is_err()
-    {
-        return "[Send error opening file]".to_string();
-    }
-    *seq += 1;
-
-    let (ohdr, opayload) = match recv_pkt(sock) {
-        Ok(r) => r,
-        Err(e) => return format!("[Recv error: {e}]"),
-    };
-    if ohdr.status != THINS_OK {
-        return format!("[Cannot open '{filename}': error code {}]", ohdr.status);
-    }
-
-    let mut oc = Cursor::new(&opayload);
-    let handle = match oc.read_u16() {
-        Ok(h) => h,
-        Err(_) => return "[Bad open response]".to_string(),
-    };
-    let _ = oc.read_u16();
-    let _size = oc.read_u32_words();
-
-    let mut out = Vec::new();
-    let mut offset: u32 = 0;
+    let mut buf = [0u8; THINS_MAX_PAYLOAD_BYTES + 64];
     loop {
-        let mut rw = Writer::new(8);
-        rw.write_u16(handle);
-        rw.write_u16(128);
-        rw.write_u32_words(offset);
-        if send_pkt(
-            sock,
-            server,
-            THINS_MSG_FILE_READ,
-            0,
-            session_id,
-            *seq,
-            &rw.into_bytes(),
-        )
-        .is_err()
-        {
-            break;
+        let n = sock.recv(&mut buf).map_err(|e| format!("recv {e}"))?;
+        let (rhdr, rpay) = Header::decode(&buf[..n]).map_err(|e| format!("decode {e}"))?;
+        if rhdr.msg_type == THINS_MSG_ACK {
+            continue;
         }
-        *seq += 1;
-
-        let (rd_hdr, rd_payload) = match recv_pkt(sock) {
-            Ok(r) => r,
-            Err(_) => break,
-        };
-        if rd_hdr.status != THINS_OK {
-            break;
-        }
-        let mut rc = Cursor::new(&rd_payload);
-        let _h = rc.read_u16().unwrap_or(0);
-        let dlen = rc.read_u16().unwrap_or(0) as usize;
-        let _off = rc.read_u32_words().unwrap_or(0);
-        let chunk = rc.read_padded_bytes(dlen).unwrap_or(&[]);
-        out.extend_from_slice(chunk);
-        offset += dlen as u32;
-        if dlen == 0 || (rd_hdr.flags & THINS_FLAG_EOF) != 0 || out.len() >= THINS_MAX_TEXT_BYTES {
-            break;
-        }
+        return Ok((rhdr, rpay.to_vec()));
     }
+}
 
+fn read_file_preview(sock: &UdpSocket, sid: u16, seq: &mut u16, name: &str) -> Result<String, String> {
+    let mut ow = Writer::new(8 + name.len());
+    ow.write_u16(THINS_OPEN_READ);
+    ow.write_u16(name.len() as u16);
+    ow.write_padded_bytes(name.as_bytes());
+    let (ohdr, opay) = send_recv(sock, sid, seq, THINS_MSG_FILE_OPEN, &ow.into_bytes())?;
+    if ohdr.status != THINS_OK {
+        return Err(format!("open failed: {}", ohdr.status));
+    }
+    let mut oc = Cursor::new(&opay);
+    let handle = oc.read_u16().map_err(|e| format!("parse {e}"))?;
+
+    let mut rw = Writer::new(8);
+    rw.write_u16(handle);
+    rw.write_u16(THINS_MAX_TEXT_BYTES as u16);
+    rw.write_u32_words(0);
+    let (rhdr, rpay) = send_recv(sock, sid, seq, THINS_MSG_FILE_READ, &rw.into_bytes())?;
     let mut cw = Writer::new(2);
     cw.write_u16(handle);
-    let _ = send_pkt(
-        sock,
-        server,
-        THINS_MSG_FILE_CLOSE,
-        0,
-        session_id,
-        *seq,
-        &cw.into_bytes(),
-    );
-    *seq += 1;
-    let _ = recv_pkt(sock);
+    let _ = send_recv(sock, sid, seq, THINS_MSG_FILE_CLOSE, &cw.into_bytes());
 
-    String::from_utf8_lossy(&out).to_string()
+    if rhdr.status != THINS_OK {
+        return Err(format!("read failed: {}", rhdr.status));
+    }
+    let mut rc = Cursor::new(&rpay);
+    let _h = rc.read_u16().map_err(|e| format!("parse {e}"))?;
+    let dlen = rc.read_u16().map_err(|e| format!("parse {e}"))? as usize;
+    let _off = rc.read_u32_words().map_err(|e| format!("parse {e}"))?;
+    let bytes = rc.read_padded_bytes(dlen).map_err(|e| format!("parse {e}"))?;
+    Ok(String::from_utf8_lossy(bytes).into_owned())
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let server: SocketAddrV4 = std::env::args()
+fn main() -> Result<(), String> {
+    let addr = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "127.0.0.1:9000".to_string())
-        .parse()?;
+        .unwrap_or_else(|| "127.0.0.1:9000".to_string());
+    let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("bind {e}"))?;
+    sock.set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|e| format!("timeout {e}"))?;
+    sock.connect(&addr).map_err(|e| format!("connect {e}"))?;
 
-    let sock = UdpSocket::bind("0.0.0.0:0")?;
-    sock.set_read_timeout(Some(Duration::from_millis(500)))?;
-
-    let session_id: u16 = 20;
-    let tab_id: u16 = 1;
-    let viewer_elem_id: u16 = 100;
+    let sid: u16 = 20;
     let mut seq: u16 = 1;
 
-    let mut sw = Writer::new(16);
-    sw.write_u16(0);
-    sw.write_u16(800);
-    sw.write_u16(600);
+    let mut sw = Writer::new(20);
+    sw.write_u16(THINS_SESS_FLAG_ALLOW_TAKEOVER);
+    sw.write_u16(640);
+    sw.write_u16(480);
     sw.write_u16(12);
-    sw.write_padded_bytes(b"FileBrowser ");
-    send_pkt(
-        &sock,
-        server,
-        THINS_MSG_SESSION_OPEN,
-        0,
-        session_id,
-        seq,
-        &sw.into_bytes(),
-    )?;
-    seq += 1;
-    let _ = recv_pkt(&sock)?;
+    sw.write_padded_bytes(b"File Browser");
+    let (shdr, _) = send_recv(&sock, sid, &mut seq, THINS_MSG_SESSION_OPEN, &sw.into_bytes())?;
+    if shdr.status != THINS_OK {
+        return Err(format!("SESSION_OPEN failed: {}", shdr.status));
+    }
 
-    let mut files: Vec<String> = Vec::new();
-    let mut idx: u16 = 0;
-    loop {
-        let mut lw = Writer::new(16);
-        lw.write_u16(idx);
-        lw.write_u16(16);
-        lw.write_u16(0);
-        lw.write_u16(1);
-        lw.write_padded_bytes(b".");
-        send_pkt(
-            &sock,
-            server,
-            THINS_MSG_FILE_LIST,
-            0,
-            session_id,
-            seq,
-            &lw.into_bytes(),
-        )?;
-        seq += 1;
-        let (lhdr, lpayload) = recv_pkt(&sock)?;
-        if lhdr.status != THINS_OK {
-            break;
-        }
-        let mut c = Cursor::new(&lpayload);
-        let next_idx = c.read_u16().map_err(|e| format!("codec err {e}"))?;
-        let entry_count = c.read_u16().map_err(|e| format!("codec err {e}"))?;
-        let list_status = c.read_u16().map_err(|e| format!("codec err {e}"))?;
-        for _ in 0..entry_count {
-            let etype = c.read_u16().map_err(|e| format!("codec err {e}"))?;
-            let _attr = c.read_u16().map_err(|e| format!("codec err {e}"))?;
-            let _size = c.read_u32_words().map_err(|e| format!("codec err {e}"))?;
-            let name_bytes = c
-                .read_padded_bytes(THINS_LIST_ENTRY_NAME_BYTES)
-                .map_err(|e| format!("codec err {e}"))?;
-            let name = String::from_utf8_lossy(name_bytes)
-                .trim_end_matches('\0')
-                .to_string();
-            if etype == THINS_ENTRY_FILE && !name.is_empty() {
-                files.push(name);
-            }
-        }
-        idx = next_idx;
-        if (list_status & THINS_LIST_RESP_HAS_MORE) == 0 {
-            break;
+    let mut lw = Writer::new(12);
+    lw.write_u16(0);
+    lw.write_u16(16);
+    lw.write_u16(THINS_LIST_FLAG_FILES_ONLY);
+    lw.write_u16(1);
+    lw.write_padded_bytes(b".");
+    let (lhdr, lpay) = send_recv(&sock, sid, &mut seq, THINS_MSG_FILE_LIST, &lw.into_bytes())?;
+    if lhdr.status != THINS_OK {
+        return Err(format!("FILE_LIST failed: {}", lhdr.status));
+    }
+    let mut lc = Cursor::new(&lpay);
+    let _next = lc.read_u16().map_err(|e| format!("parse {e}"))?;
+    let count = lc.read_u16().map_err(|e| format!("parse {e}"))?;
+    let _st = lc.read_u16().map_err(|e| format!("parse {e}"))?;
+    let mut files = Vec::new();
+    for _ in 0..count {
+        let etype = lc.read_u16().map_err(|e| format!("parse {e}"))?;
+        let _attr = lc.read_u16().map_err(|e| format!("parse {e}"))?;
+        let _sz = lc.read_u32_words().map_err(|e| format!("parse {e}"))?;
+        let raw = lc
+            .read_padded_bytes(THINS_LIST_ENTRY_NAME_BYTES)
+            .map_err(|e| format!("parse {e}"))?;
+        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+        if etype == THINS_ENTRY_FILE {
+            files.push(String::from_utf8_lossy(&raw[..end]).into_owned());
         }
     }
 
-    let mut elem_to_file: HashMap<u16, String> = HashMap::new();
-    let mut records: Vec<ElementRecord> = Vec::new();
-
-    records.push(ElementRecord {
-        elem_id: 200,
+    let mut elements = Vec::new();
+    elements.push(ElementRecord {
+        elem_id: 1,
         elem_type: THINS_TYPE_LABEL,
-        elem_flags: THINS_ELEM_FLAG_READONLY,
+        elem_flags: 0,
         layout_hint: THINS_HINT_NEW_ROW,
         val: 0,
         aux0: 0,
         aux1: 0,
-        text: "Files (click to view read-only):".to_string(),
+        text: "Click a file below to view:".to_string(),
     });
-
-    let mut next_eid: u16 = 1;
-    for fname in files {
-        let eid = next_eid;
-        next_eid += 1;
-        elem_to_file.insert(eid, fname.clone());
-        records.push(ElementRecord {
-            elem_id: eid,
+    for (idx, fname) in files.iter().enumerate() {
+        elements.push(ElementRecord {
+            elem_id: 100 + idx as u16,
             elem_type: THINS_TYPE_BUTTON,
             elem_flags: 0,
             layout_hint: THINS_HINT_NEW_ROW,
-            val: eid as u32,
+            val: 0,
             aux0: 0,
             aux1: 0,
-            text: fname,
+            text: fname.clone(),
         });
     }
-
-    records.push(ElementRecord {
-        elem_id: THINS_TYPE_DIVIDER as u16 + 300,
+    elements.push(ElementRecord {
+        elem_id: 2,
         elem_type: THINS_TYPE_DIVIDER,
         elem_flags: 0,
         layout_hint: THINS_HINT_NEW_ROW,
@@ -260,108 +151,109 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         aux1: 0,
         text: String::new(),
     });
-
-    records.push(ElementRecord {
-        elem_id: viewer_elem_id,
+    let viewer_id: u16 = 3;
+    elements.push(ElementRecord {
+        elem_id: viewer_id,
         elem_type: THINS_TYPE_LABEL,
         elem_flags: THINS_ELEM_FLAG_READONLY,
-        layout_hint: THINS_HINT_FULL_WIDTH,
+        layout_hint: THINS_HINT_NEW_ROW,
         val: 0,
         aux0: 0,
         aux1: 0,
-        text: "[Select a file button to display read-only contents]".to_string(),
+        text: "(No file selected)".to_string(),
     });
 
-    let mut dw = Writer::new(512);
-    dw.write_u16(tab_id);
-    dw.write_u16(THINS_LAYOUT_AUTO);
-    dw.write_u16(0);
-    dw.write_u16(records.len() as u16);
-    for rec in &records {
-        encode_element_record(&mut dw, rec).map_err(|e| format!("codec err {e}"))?;
+    let mut dw = Writer::new(256);
+    dw.write_u16(1);
+    dw.write_u16(THINS_LAYOUT_ROWS);
+    dw.write_u16(1);
+    dw.write_u16(elements.len() as u16);
+    for el in &elements {
+        encode_element_record(&mut dw, el).map_err(|e| format!("encode elem {e}"))?;
     }
+    let (dhdr, _) = send_recv(&sock, sid, &mut seq, THINS_MSG_DISPLAY_SET, &dw.into_bytes())?;
+    if dhdr.status != THINS_OK {
+        return Err(format!("DISPLAY_SET failed: {}", dhdr.status));
+    }
+    println!("File browser UI pushed ({} files). Click a file in the window!", files.len());
 
-    send_pkt(
-        &sock,
-        server,
-        THINS_MSG_DISPLAY_SET,
-        THINS_FLAG_ACK_REQ,
-        session_id,
-        seq,
-        &dw.into_bytes(),
-    )?;
-    seq += 1;
-    let _ = recv_pkt(&sock)?;
-    println!(
-        "Display list sent with {} file buttons. Listening for UI_EVT...",
-        elem_to_file.len()
-    );
+    sock.set_read_timeout(Some(Duration::from_millis(250)))
+        .map_err(|e| format!("timeout {e}"))?;
+    let mut last_ping = Instant::now();
+    let mut buf = [0u8; THINS_MAX_PAYLOAD_BYTES + 64];
 
     loop {
-        match recv_pkt(&sock) {
-            Ok((hdr, payload)) => {
-                if hdr.msg_type == THINS_MSG_UI_EVT {
-                    if (hdr.flags & THINS_FLAG_ACK_REQ) != 0 {
-                        let _ = send_pkt(
-                            &sock,
-                            server,
-                            THINS_MSG_ACK,
-                            THINS_FLAG_IS_REPLY,
-                            hdr.session_id,
-                            hdr.seq,
-                            &[],
-                        );
-                    }
-                    let mut c = Cursor::new(&payload);
-                    let ev_tab = c.read_u16().map_err(|e| format!("codec err {e}"))?;
-                    let ev_elem = c.read_u16().map_err(|e| format!("codec err {e}"))?;
-                    let ev_type = c.read_u16().map_err(|e| format!("codec err {e}"))?;
-                    let _val = c.read_u32_words().map_err(|e| format!("codec err {e}"))?;
-                    let tlen = c.read_u16().map_err(|e| format!("codec err {e}"))? as usize;
-                    let _ = c
-                        .read_padded_bytes(tlen)
-                        .map_err(|e| format!("codec err {e}"))?;
+        if last_ping.elapsed() >= Duration::from_secs(15) {
+            let phdr = Header {
+                version: THINS_PROTO_VER,
+                msg_type: THINS_MSG_SESSION_PING,
+                flags: 0,
+                session_id: sid,
+                seq,
+                payload_len: 0,
+                status: THINS_OK,
+            };
+            seq = seq.wrapping_add(1);
+            let _ = sock.send(&phdr.encode(&[]).unwrap());
+            last_ping = Instant::now();
+        }
 
-                    if ev_type == THINS_EVT_CLICK {
-                        if let Some(fname) = elem_to_file.get(&ev_elem) {
-                            println!("Clicked '{fname}' (elem {ev_elem}) -> loading read-only view");
-                            let mut body =
-                                read_file_readonly(&sock, server, session_id, &mut seq, fname);
-                            let header_prefix = format!("[READ-ONLY: {fname}]\n");
-                            if header_prefix.len() + body.len() > THINS_MAX_TEXT_BYTES {
-                                body.truncate(
-                                    THINS_MAX_TEXT_BYTES.saturating_sub(header_prefix.len()),
-                                );
+        if let Ok(n) = sock.recv(&mut buf) {
+            if let Ok((ehdr, epay)) = Header::decode(&buf[..n]) {
+                if (ehdr.flags & THINS_FLAG_ACK_REQ) != 0 {
+                    let ack = Header {
+                        version: THINS_PROTO_VER,
+                        msg_type: THINS_MSG_ACK,
+                        flags: THINS_FLAG_IS_REPLY,
+                        session_id: sid,
+                        seq: ehdr.seq,
+                        payload_len: 0,
+                        status: THINS_OK,
+                    };
+                    let _ = sock.send(&ack.encode(&[]).unwrap());
+                }
+                if ehdr.msg_type == THINS_MSG_UI_EVT {
+                    let mut ec = Cursor::new(epay);
+                    if let (Ok(_tab), Ok(elem_id), Ok(evt_type)) =
+                        (ec.read_u16(), ec.read_u16(), ec.read_u16())
+                    {
+                        if evt_type == THINS_EVT_WINDOW_CLOSE {
+                            println!("Window closed; exiting.");
+                            break;
+                        }
+                        if evt_type == THINS_EVT_CLICK && elem_id >= 100 {
+                            let idx = (elem_id - 100) as usize;
+                            if let Some(fname) = files.get(idx) {
+                                let preview = read_file_preview(&sock, sid, &mut seq, fname)
+                                    .unwrap_or_else(|e| format!("Error: {e}"));
+                                let mut uw = Writer::new(20 + preview.len());
+                                uw.write_u16(1);
+                                uw.write_u16(viewer_id);
+                                uw.write_u16(THINS_ELEM_UPD_TEXT);
+                                uw.write_u32_words(0);
+                                uw.write_u16(0);
+                                uw.write_u16(0);
+                                uw.write_u16(THINS_ELEM_FLAG_READONLY);
+                                uw.write_u16(preview.len() as u16);
+                                uw.write_padded_bytes(preview.as_bytes());
+                                let uhdr = Header {
+                                    version: THINS_PROTO_VER,
+                                    msg_type: THINS_MSG_ELEM_UPDATE,
+                                    flags: 0,
+                                    session_id: sid,
+                                    seq,
+                                    payload_len: uw.len() as u16,
+                                    status: THINS_OK,
+                                };
+                                seq = seq.wrapping_add(1);
+                                let _ = sock.send(&uhdr.encode(&uw.into_bytes()).unwrap());
+                                println!("Displayed '{fname}' ({} bytes)", preview.len());
                             }
-                            let view_text = format!("{header_prefix}{body}");
-                            let tbytes = view_text.as_bytes();
-
-                            let mut uw = Writer::new(16 + tbytes.len() + 2);
-                            uw.write_u16(ev_tab);
-                            uw.write_u16(viewer_elem_id);
-                            uw.write_u16(THINS_ELEM_UPD_TEXT);
-                            uw.write_u32_words(0);
-                            uw.write_u16(0);
-                            uw.write_u16(0);
-                            uw.write_u16(THINS_ELEM_FLAG_READONLY);
-                            uw.write_u16(tbytes.len() as u16);
-                            uw.write_padded_bytes(tbytes);
-
-                            send_pkt(
-                                &sock,
-                                server,
-                                THINS_MSG_ELEM_UPDATE,
-                                0,
-                                session_id,
-                                seq,
-                                &uw.into_bytes(),
-                            )?;
-                            seq += 1;
                         }
                     }
                 }
             }
-            Err(_) => {}
         }
     }
+    Ok(())
 }
