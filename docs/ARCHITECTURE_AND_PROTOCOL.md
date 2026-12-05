@@ -43,7 +43,9 @@ Rather than embedding local display controllers, font rasterizers, or mass-stora
 * **Reliability & Idempotency:**
   * Every packet includes a `seq: u16` sequence number and `flags: u16`.
   * Messages flagged with `THINS_FLAG_ACK_REQ` trigger `THINS_MSG_ACK` responses and timed retransmissions (`UdpBridge::tick_retries`).
-  * Duplicate inbound sequence numbers per `(ip, session_id)` are suppressed.
+  * Duplicate inbound sequence numbers per `(ip, session_id)` are suppressed: the server remembers the last `THINS_RECENT_SEQ_CAP` (`32`) requests of each and the replies it sent for them. A retransmitted request is not handled again; its original replies are sent again, so a client whose reply was lost gets it on retry.
+  * `SESSION_OPEN` starts a new sequence space for its `(ip, session_id)`, so a client that resets and starts again from `seq = 1` is not mistaken for a retransmit. Reopening is idempotent, so a retried `SESSION_OPEN` is safe.
+  * Sessionless requests (`session_id = 0`: `SERVER_HELLO`, `TIME_GET`) are never suppressed: they change nothing, and are simply answered again.
   * File `READ` and `WRITE` operations carry explicit 32-bit byte offsets (`offset_lo`, `offset_hi`), making retries idempotent over UDP.
 * **Quotas, Read-Only Mode & Lease Timeouts:**
   * Enforces caps on concurrent sessions (`max_sessions`), tabs per window (`max_tabs_per_session`), elements per tab (`max_elems_per_tab`), open files per session (`max_open_files_per_session`), and string/path lengths.
@@ -84,6 +86,7 @@ All multi-byte integers are **unsigned** and **little-endian**. `u32` quantities
 
 * **`THINS_MSG_SESSION_OPEN` (`0x10`)** — Payload: `session_flags (u16)`, `win_w_hint (u16)`, `win_h_hint (u16)`, `title_len (u16)`, `title[align2(title_len)]`.
 * **`THINS_MSG_SESSION_OPEN_RESP` (`0x11`)** — Payload: `max_tabs (u16)`, `max_elems_per_tab (u16)`, `default_tab_id (u16)`, `capabilities (u16)`.
+  Opening a `session_id` that is already open (a client that reset, or a takeover allowed by policy) starts it afresh: its window is replaced and any files left open by its previous owner are closed.
 * **`THINS_MSG_SESSION_CLOSE` (`0x12`)** — Empty payload. Closes the session, destroys its window/tabs, and closes all open files for `session_id`.
 * **`THINS_MSG_SESSION_PING` (`0x13`) / `THINS_MSG_SESSION_PONG` (`0x14`)** — Empty payload. Refreshes the session idle lease.
 * **`THINS_MSG_ACK` (`0x15`) / `THINS_MSG_ERROR` (`0x16`)** — Empty payload; `status` holds `THINS_OK` (`0`) or `THINS_ERR_*` (`1..=16`).
@@ -113,3 +116,11 @@ All multi-byte integers are **unsigned** and **little-endian**. `u32` quantities
 * **`THINS_MSG_DIR_CREATE` (`0x4D`)** — Creates a directory (`THINS_DIR_PARENTS`), replying with `ACK` or `ERROR`.
 * **`THINS_MSG_FILE_SETMETA` (`0x4E`)** — Sets attributes (`THINS_META_ATTR`) and/or modification time (`THINS_META_MTIME`), replying with `ACK` or `ERROR`.
 * **`THINS_MSG_TIME_GET` (`0x50`) / `THINS_MSG_TIME_GET_RESP` (`0x51`)** — Allowed without an open session; returns `secs_lo`, `secs_hi`, `millis`, `tz_west`, `tz_minutes`, `dst`.
+
+### 3.7 Reserved Groups (Not Yet Implemented)
+
+These opcodes are reserved and defined as constants, but the server does not handle them yet: it answers them with `THINS_ERR_UNSUPPORTED_MSG`, and does not set their capability bits. Their payloads will be specified when they are built.
+
+* **Network proxy (`0x70..0x7F`, `THINS_CAP_NET_PROXY`)** — `NET_OPEN` (`0x70`) / `NET_OPEN_RESP` (`0x71`), `NET_CLOSE` (`0x72`), `NET_READ` (`0x73`) / `NET_READ_RESP` (`0x74`), `NET_WRITE` (`0x75`) / `NET_WRITE_RESP` (`0x76`): TCP and UDP connections opened through the host, owned by a session.
+* **Serial console (`0x80..0x8F`, `THINS_CAP_CONSOLE`)** — `CONSOLE_ATTACH` (`0x80`), `CONSOLE_DETACH` (`0x81`), `CONSOLE_TX` (`0x82`), `CONSOLE_RX` (`0x83`): a terminal byte stream in each direction, one per session.
+* **Framebuffer (`0x60..0x6F`)** — Kept for the framebuffer / VNC-like layer (section 1).

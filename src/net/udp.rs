@@ -32,10 +32,27 @@ struct PendingAckPacket {
     retries: u16,
 }
 
+/// The result of checking an inbound request against the recent sequence numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboundCheck {
+    /// A new request: route it, then remember its replies with `remember_reply`.
+    Fresh,
+    /// A retransmit of a request already handled: resend these replies (destination,
+    /// raw datagram) instead of handling it again. Empty if the request had no reply.
+    Duplicate(Vec<(SocketAddrV4, Vec<u8>)>),
+}
+
+/// One recently seen inbound request and the replies the server sent for it.
+#[derive(Debug, Clone)]
+struct RecentInbound {
+    seq: u16,
+    replies: Vec<(SocketAddrV4, Vec<u8>)>,
+}
+
 pub struct UdpBridge {
     socket: UdpSocket,
     next_seq_by_session: HashMap<u16, u16>,
-    recent_inbound_seqs: HashMap<(u32, u16), VecDeque<u16>>,
+    recent_inbound: HashMap<(u32, u16), VecDeque<RecentInbound>>,
     pending_acks: VecDeque<PendingAckPacket>,
     recv_buf: Vec<u8>,
 }
@@ -48,7 +65,7 @@ impl UdpBridge {
         Ok(Self {
             socket,
             next_seq_by_session: HashMap::new(),
-            recent_inbound_seqs: HashMap::new(),
+            recent_inbound: HashMap::new(),
             pending_acks: VecDeque::new(),
             recv_buf: vec![0u8; THINS_HEADER_BYTES + THINS_MAX_PAYLOAD_BYTES + 64],
         })
@@ -82,31 +99,77 @@ impl UdpBridge {
         Ok(out)
     }
 
-    /// Returns `true` if this packet is fresh, or `false` if it is a duplicate retransmit.
-    /// Tracks `session_id == 0` (such as sessionless TIME_GET and SERVER_HELLO) separately
-    /// per `(ip, 0)` so sessionless packets are deduplicated cleanly without colliding with
-    /// active sessions.
-    pub fn record_and_check_fresh(&mut self, src: SocketAddrV4, hdr: &Header) -> bool {
+    /// Checks an inbound request against the last `THINS_RECENT_SEQ_CAP` sequence numbers
+    /// seen for its `(ip, session_id)`, and records it if it is new.
+    ///
+    /// * Replies, `ACK`s and `seq == 0` are never deduplicated.
+    /// * Sessionless requests (`session_id == 0`: `SERVER_HELLO`, `TIME_GET`) are never
+    ///   deduplicated: they change nothing, and a client that resets starts its sequence
+    ///   numbers again from 1.
+    /// * `SESSION_OPEN` starts a new sequence space for its `(ip, session_id)`: a client
+    ///   that resets and reopens its session must not have its new requests taken for
+    ///   retransmits of the old ones. Reopening is idempotent, so a retried open is safe.
+    /// * A duplicate returns the replies sent for the original, so a client whose reply
+    ///   was lost gets it again on retry instead of waiting forever.
+    pub fn check_inbound(&mut self, src: SocketAddrV4, hdr: &Header) -> InboundCheck {
         if (hdr.flags & THINS_FLAG_IS_REPLY) != 0 || hdr.msg_type == THINS_MSG_ACK {
-            return true;
+            return InboundCheck::Fresh;
         }
-        if hdr.seq == 0 {
-            return true;
+        if hdr.seq == 0 || hdr.session_id == 0 {
+            return InboundCheck::Fresh;
         }
-        let ip_u32 = u32::from(*src.ip());
-        let key = (ip_u32, hdr.session_id);
+        let key = (u32::from(*src.ip()), hdr.session_id);
         let ring = self
-            .recent_inbound_seqs
+            .recent_inbound
             .entry(key)
             .or_insert_with(|| VecDeque::with_capacity(THINS_RECENT_SEQ_CAP));
-        if ring.contains(&hdr.seq) {
-            return false;
+        if hdr.msg_type == THINS_MSG_SESSION_OPEN {
+            ring.clear();
+        } else if let Some(seen) = ring.iter().find(|r| r.seq == hdr.seq) {
+            return InboundCheck::Duplicate(seen.replies.clone());
         }
         if ring.len() >= THINS_RECENT_SEQ_CAP {
             ring.pop_front();
         }
-        ring.push_back(hdr.seq);
-        true
+        ring.push_back(RecentInbound {
+            seq: hdr.seq,
+            replies: Vec::new(),
+        });
+        InboundCheck::Fresh
+    }
+
+    /// Returns `true` if this packet is fresh, or `false` if it is a duplicate retransmit.
+    /// Kept for existing callers; `check_inbound` also gives the replies to resend.
+    pub fn record_and_check_fresh(&mut self, src: SocketAddrV4, hdr: &Header) -> bool {
+        self.check_inbound(src, hdr) == InboundCheck::Fresh
+    }
+
+    /// Remembers a reply sent for the request `req` from `src`, so a retransmit of that
+    /// request is answered with the same reply (see `check_inbound`).
+    pub fn remember_reply(
+        &mut self,
+        src: SocketAddrV4,
+        req: &Header,
+        dest: SocketAddrV4,
+        raw: Vec<u8>,
+    ) {
+        if req.seq == 0 || req.session_id == 0 {
+            return;
+        }
+        let key = (u32::from(*src.ip()), req.session_id);
+        if let Some(ring) = self.recent_inbound.get_mut(&key) {
+            if let Some(seen) = ring.iter_mut().find(|r| r.seq == req.seq) {
+                seen.replies.push((dest, raw));
+            }
+        }
+    }
+
+    /// Sends an already-encoded datagram again, without tracking it for `ACK`.
+    pub fn resend_raw(&self, dest: SocketAddrV4, raw: &[u8]) -> Result<(), u16> {
+        self.socket
+            .send_to(raw, SocketAddr::V4(dest))
+            .map(|_| ())
+            .map_err(|_| THINS_ERR_IO_ERROR)
     }
 
     pub fn handle_ack(&mut self, session_id: u16, ack_seq: u16) {

@@ -241,6 +241,10 @@ impl<'a> PacketRouter<'a> {
                     title,
                     now_ms,
                 )?;
+                // Opening a session id that is already open (a client that reset, or a
+                // takeover) starts it afresh: files left open by its previous life would
+                // otherwise stay open (IN_USE, and counted against the open-file quota).
+                self.fs.close_all_for_session_everywhere(hdr.session_id);
 
                 let mut w = Writer::new(8);
                 w.write_u16(self.policy.config.max_tabs_per_session as u16);

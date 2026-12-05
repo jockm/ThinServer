@@ -6,7 +6,7 @@ use eframe::egui;
 use thinsrv::config::ServerConfig;
 use thinsrv::core::router::PacketRouter;
 use thinsrv::fs::sandbox::ClientFsManager;
-use thinsrv::net::udp::UdpBridge;
+use thinsrv::net::udp::{InboundCheck, UdpBridge};
 use thinsrv::policy::guard::PolicyGuard;
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionStore;
@@ -243,12 +243,20 @@ impl eframe::App for ThinServerApp {
 
         if let Ok(incoming) = self.udp.poll_incoming() {
             for dgram in incoming {
-                if let Ok((hdr, _)) = thinsrv::proto::codec::Header::decode(&dgram.raw) {
+                let req_hdr = thinsrv::proto::codec::Header::decode(&dgram.raw)
+                    .ok()
+                    .map(|(hdr, _)| hdr);
+                if let Some(hdr) = &req_hdr {
                     if hdr.msg_type == THINS_MSG_ACK {
                         self.udp.handle_ack(hdr.session_id, hdr.seq);
                         continue;
                     }
-                    if !self.udp.record_and_check_fresh(dgram.src, &hdr) {
+                    if let InboundCheck::Duplicate(cached) = self.udp.check_inbound(dgram.src, hdr)
+                    {
+                        // A retransmit: answer with the original replies, don't act again.
+                        for (dest, raw) in cached {
+                            let _ = self.udp.resend_raw(dest, &raw);
+                        }
                         continue;
                     }
                 }
@@ -268,6 +276,9 @@ impl eframe::App for ThinServerApp {
                     let _ = self
                         .udp
                         .send_datagram(pkt.dest, &pkt.header, &pkt.payload, now_ms);
+                    if let (Some(hdr), Ok(raw)) = (&req_hdr, pkt.header.encode(&pkt.payload)) {
+                        self.udp.remember_reply(dgram.src, hdr, pkt.dest, raw);
+                    }
                 }
             }
         }
