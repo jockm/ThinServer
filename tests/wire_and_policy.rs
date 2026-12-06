@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use thinsrv::core::router::ConsoleSessionState;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -129,12 +131,14 @@ fn test_allowlist_session_and_particleman_additions() {
 
     // 1. SERVER_HELLO discovery: unapproved IP gets no reply; approved IP gets SERVER_HELLO_RESP
     {
+        let mut consoles: HashMap<u16, ConsoleSessionState> = HashMap::new();
         let mut router = PacketRouter::with_server_info(
             &mut policy,
             &mut sessions,
             &mut fs_mgr,
             &cfg_with_root.server_name,
             cfg_with_root.advertise_port(),
+            &mut consoles,
         );
         let hello_hdr = Header {
             version: THINS_PROTO_VER,
@@ -182,7 +186,8 @@ fn test_allowlist_session_and_particleman_additions() {
     let open_raw = open_hdr.encode(&open_pay).unwrap();
 
     {
-        let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs_mgr);
+        let mut consoles: HashMap<u16, ConsoleSessionState> = HashMap::new();
+    let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs_mgr, &mut consoles);
         let replies = router.handle_datagram(denied_src, &open_raw, 100);
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].header.status, THINS_ERR_UNAPPROVED_IP);
@@ -190,7 +195,8 @@ fn test_allowlist_session_and_particleman_additions() {
 
     // 4. Approved IP opens session 3 & session 4, checks capability bits, file ops & long names
     {
-        let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs_mgr);
+        let mut consoles: HashMap<u16, ConsoleSessionState> = HashMap::new();
+    let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs_mgr, &mut consoles);
         let replies = router.handle_datagram(src, &open_raw, 100);
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].header.msg_type, THINS_MSG_SESSION_OPEN_RESP);

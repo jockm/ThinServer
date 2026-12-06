@@ -1,6 +1,9 @@
 //! Edge cases of the ParticleMan additions (delete, rename, mkdir, setmeta, long names),
 //! read-only mode, sandbox escapes, session reopen, and duplicate handling.
 
+use std::collections::HashMap;
+use thinsrv::core::router::ConsoleSessionState;
+
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
@@ -417,7 +420,8 @@ fn test_reopen_closes_files_and_session_required() {
     server_cfg.clients[0].root_dir = Some(root.clone());
     let mut fs_mgr = ClientFsManager::from_config(&server_cfg).unwrap();
     let src = SocketAddrV4::new(allowed, 5000);
-    let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs_mgr);
+    let mut consoles: HashMap<u16, ConsoleSessionState> = HashMap::new();
+    let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs_mgr, &mut consoles);
 
     // The new messages need an open session.
     let (h, _) = send(

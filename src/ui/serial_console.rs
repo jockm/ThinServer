@@ -122,6 +122,7 @@ pub struct SerialConsoleWindow {
     utf8_buf: Vec<u8>,
 
     tx_queue: VecDeque<Vec<u8>>,
+    pub clipboard_cache: String,
     pub tx_bytes_total: u64,
     pub rx_bytes_total: u64,
     pub last_status: String,
@@ -152,6 +153,7 @@ impl SerialConsoleWindow {
             parse_state: AnsiParseState::Normal,
             utf8_buf: Vec::new(),
             tx_queue: VecDeque::new(),
+            clipboard_cache: String::new(),
             tx_bytes_total: 0,
             rx_bytes_total: 0,
             last_status: "Detached".to_string(),
@@ -630,12 +632,13 @@ impl SerialConsoleWindow {
         }
     }
 
-    fn render_theme_and_zoom_controls(ui: &mut egui::Ui, theme: &mut ConsoleTheme, font_size: &mut f32) {
+    fn render_theme_and_zoom_controls(
+        ui: &mut egui::Ui,
+        theme: &mut ConsoleTheme,
+        font_size: &mut f32,
+    ) {
         let plus_resp = ui
-            .add_enabled(
-                *font_size < MAX_FONT_SIZE,
-                egui::Button::new("+").small(),
-            )
+            .add_enabled(*font_size < MAX_FONT_SIZE, egui::Button::new("+").small())
             .on_hover_text("Enlarge terminal text");
         if plus_resp.clicked() {
             *font_size = (*font_size + FONT_STEP).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
@@ -645,10 +648,7 @@ impl SerialConsoleWindow {
             .on_hover_text("Terminal font size");
 
         let minus_resp = ui
-            .add_enabled(
-                *font_size > MIN_FONT_SIZE,
-                egui::Button::new("-").small(),
-            )
+            .add_enabled(*font_size > MIN_FONT_SIZE, egui::Button::new("-").small())
             .on_hover_text("Shrink terminal text");
         if minus_resp.clicked() {
             *font_size = (*font_size - FONT_STEP).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
@@ -812,7 +812,47 @@ impl SerialConsoleWindow {
         }
     }
 
-    fn render_footer(&self, ui: &mut egui::Ui) {
+    fn read_system_clipboard() -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let out = std::process::Command::new("pbpaste").output().ok()?;
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).into_owned();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+        None
+    }
+
+    fn sync_clipboard_events(&mut self, ui: &egui::Ui) {
+        let (has_events, pasted) = ui.input(|i| {
+            let pasted: Vec<String> = i
+                .events
+                .iter()
+                .filter_map(|ev| match ev {
+                    egui::Event::Paste(s) if !s.is_empty() => Some(s.clone()),
+                    _ => None,
+                })
+                .collect();
+            (!i.events.is_empty(), pasted)
+        });
+
+        if has_events {
+            if let Some(sys_text) = Self::read_system_clipboard() {
+                self.clipboard_cache = sys_text;
+            }
+        }
+
+        for chunk in pasted {
+            self.clipboard_cache = chunk;
+        }
+    }
+
+    fn render_footer(&mut self, ui: &mut egui::Ui) {
+        self.sync_clipboard_events(ui);
+
         ui.horizontal(|ui| {
             ui.label(&self.last_status);
             ui.separator();
@@ -822,18 +862,38 @@ impl SerialConsoleWindow {
                 self.cursor_col.min(TERMINAL_COLS - 1) + 1
             ));
 
-            let copy_button = ui.add(egui::Button::new("Copy Screen"))
+            let copy_button = ui
+                .add(egui::Button::new("Copy"))
                 .on_hover_text("Copy whole terminal screen to clipboard");
             if copy_button.clicked() {
                 let mut text = String::new();
                 for row in 0..TERMINAL_ROWS {
                     for col in 0..TERMINAL_COLS {
                         let cell = self.cells[Self::cell_idx(col, row)];
-                        text.push(cell.ch);     
+                        text.push(cell.ch);
                     }
                     text.push('\n');
                 }
+                self.clipboard_cache = text.clone();
                 ui.ctx().output_mut(|o| o.copied_text = text);
+            }
+
+            let can_paste = self.attached && !self.clipboard_cache.is_empty();
+            let paste_button = ui
+                .add_enabled(can_paste, egui::Button::new("Paste"))
+                .on_hover_text(if self.attached {
+                    "Paste clipboard text into console"
+                } else {
+                    "Attach console before pasting"
+                });
+            if paste_button.clicked() {
+                let payload = self.clipboard_cache.clone();
+                let bytes = if self.cr_on_enter {
+                    payload.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+                } else {
+                    payload.into_bytes()
+                };
+                let _ = self.on_console_tx(&bytes);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -842,52 +902,20 @@ impl SerialConsoleWindow {
                     self.rx_bytes_total, self.tx_bytes_total
                 ));
             });
-
-        });        
-    }
-
-    /// Render the console inside an existing `egui::Ui` (e.g., a session window or tab).
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            self.render_title_bar(ui);
-            ui.separator();
-            self.render_grid(ui);
-            ui.separator();
-            self.render_footer(ui);
         });
     }
 
-    /// Render as its own `egui::Window` with a title bar, theme selector, and `+` / `-` zoom controls.
     pub fn show_window(&mut self, ctx: &egui::Context, open: &mut bool) {
-        let mut theme = self.theme;
-        let mut font_size = self.font_size;
-
-        egui::Window::new(&self.title)
-            .id(egui::Id::new(("serial_console_80x25", self.session_id)))
-            .open(open)
-            .resizable(true)
-            .title_bar(true)
+        let mut is_open = *open;
+        egui::Window::new(format!("{} — Session {}", self.title, self.session_id))
+            .open(&mut is_open)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let status_txt = if self.attached {
-                        "● ATTACHED"
-                    } else {
-                        "○ DETACHED"
-                    };
-                    ui.label(format!("{status_txt} — Session {}", self.session_id));
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        Self::render_theme_and_zoom_controls(ui, &mut theme, &mut font_size);
-                    });
-                });
-
+                self.render_title_bar(ui);
                 ui.separator();
                 self.render_grid(ui);
                 ui.separator();
                 self.render_footer(ui);
             });
-
-        self.theme = theme;
-        self.font_size = font_size;
+        *open = is_open;
     }
 }
