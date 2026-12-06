@@ -821,13 +821,29 @@ impl SerialConsoleWindow {
                 self.cursor_row + 1,
                 self.cursor_col.min(TERMINAL_COLS - 1) + 1
             ));
+
+            let copy_button = ui.add(egui::Button::new("Copy Screen"))
+                .on_hover_text("Copy whole terminal screen to clipboard");
+            if copy_button.clicked() {
+                let mut text = String::new();
+                for row in 0..TERMINAL_ROWS {
+                    for col in 0..TERMINAL_COLS {
+                        let cell = self.cells[Self::cell_idx(col, row)];
+                        text.push(cell.ch);     
+                    }
+                    text.push('\n');
+                }
+                ui.ctx().output_mut(|o| o.copied_text = text);
+            }
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(format!(
                     "RX: {}B  TX: {}B",
                     self.rx_bytes_total, self.tx_bytes_total
                 ));
             });
-        });
+
+        });        
     }
 
     /// Render the console inside an existing `egui::Ui` (e.g., a session window or tab).

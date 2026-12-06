@@ -1,14 +1,17 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddrV4;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use thinsrv::config::ServerConfig;
+use thinsrv::core::router::PacketRouter;
 use thinsrv::core::server::{lock_core, spawn_network_thread, NetworkThread, ServerCore};
 use thinsrv::fs::sandbox::ClientFsManager;
 use thinsrv::net::udp::UdpBridge;
 use thinsrv::policy::guard::PolicyGuard;
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionStore;
+use thinsrv::ui::serial_console::SerialConsoleWindow;
 use thinsrv::ui::types::{LayoutHint, TabLayoutMode, UiEvent};
 use thinsrv::ui::ui_host::{UiBackend, UiHost};
 
@@ -219,56 +222,167 @@ struct ThinServerApp {
     // Stops and joins the network thread when the window closes.
     _net: NetworkThread,
     _choice_groups: HashMap<u16, u32>,
+    consoles: HashMap<u16, SerialConsoleWindow>,
+    console_open: HashMap<u16, bool>,
+}
+
+impl ThinServerApp {
+    fn sync_console(
+        &mut self,
+        sid: u16,
+        title: &str,
+        attached: bool,
+        reset_requested: bool,
+        rx_chunks: Vec<Vec<u8>>,
+    ) {
+        let console = self.consoles.entry(sid).or_insert_with(|| {
+            SerialConsoleWindow::new(format!("{title} — Console (Session {sid})"), sid)
+        });
+        console.title = format!("{title} — Console (Session {sid})");
+
+        if attached && (!console.attached || reset_requested) {
+            console.on_console_attach(reset_requested);
+        } else if !attached && console.attached {
+            console.on_console_detach(None);
+        }
+
+        for chunk in rx_chunks {
+            if !chunk.is_empty() {
+                console.on_console_rx(&chunk);
+            }
+        }
+    }
 }
 
 impl eframe::App for ThinServerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Datagrams are served by the network thread; the window only draws the
-        // sessions and sends the UI events they produce.
-        let mut core = lock_core(&self.core);
         let mut events_to_send = Vec::new();
-        let session_ids: Vec<u16> = core.sessions.sessions.keys().copied().collect();
+        let mut console_rx_updates = Vec::new();
+        let mut session_endpoints: HashMap<u16, SocketAddrV4> = HashMap::new();
+        let session_ids: Vec<u16>;
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if session_ids.is_empty() {
-                ui.heading("Universal Thin Server");
-                ui.label("Waiting for UDP session OPEN...");
-                return;
+        {
+            let mut core = lock_core(&self.core);
+            session_ids = core.sessions.sessions.keys().copied().collect();
+
+            for &sid in &session_ids {
+                if let Some(sess) = core.sessions.sessions.get(&sid) {
+                    session_endpoints.insert(sid, SocketAddrV4::new(sess.owner_ip, sess.reply_port));
+                }
             }
 
-            for sid in session_ids {
-                if let Some(sess) = core.sessions.sessions.get_mut(&sid) {
-                    let title = sess.window.title.clone();
-                    let active_tab = sess.active_tab_id.unwrap_or(0);
-                    let mut is_open = true;
-                    egui::Window::new(format!("{title} (Session {sid})"))
-                        .open(&mut is_open)
-                        .show(ui.ctx(), |wui| {
-                            let mut adapter = EguiBackendAdapter::new(wui);
-                            UiHost::render_session(&mut adapter, sess);
-                        });
-                    if !is_open {
-                        sess.push_event(UiEvent {
-                            session_id: sid,
-                            tab_id: active_tab,
-                            elem_id: 0,
-                            evt_type: THINS_EVT_WINDOW_CLOSE,
-                            val: 0,
-                            text: String::new(),
-                        });
+            {
+                let server_name = core.server_name.clone();
+                let advertise_port = core.advertise_port;
+                let ServerCore {
+                    policy,
+                    sessions,
+                    fs,
+                    consoles,
+                    ..
+                } = &mut *core;
+                let mut router = PacketRouter::with_server_info(
+                    policy,
+                    sessions,
+                    fs,
+                    &server_name,
+                    advertise_port,
+                    consoles,
+                );
+                for &sid in &session_ids {
+                    let title = router
+                        .sessions
+                        .sessions
+                        .get(&sid)
+                        .map(|s| s.window.title.clone())
+                        .unwrap_or_else(|| format!("Session {sid}"));
+                    let (attached, reset_requested, chunks) = router.take_console_rx_for_ui(sid);
+                    console_rx_updates.push((sid, title, attached, reset_requested, chunks));
+                }
+            }
+
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if session_ids.is_empty() {
+                    ui.heading("Universal Thin Server");
+                    ui.label("Waiting for UDP session OPEN...");
+                    return;
+                }
+
+                for &sid in &session_ids {
+                    let is_console_open = self.console_open.entry(sid).or_insert(false);
+                    if let Some(sess) = core.sessions.sessions.get_mut(&sid) {
+                        let title = sess.window.title.clone();
+                        let active_tab = sess.active_tab_id.unwrap_or(0);
+                        let mut is_open = true;
+                        egui::Window::new(format!("{title} (Session {sid})"))
+                            .open(&mut is_open)
+                            .show(ui.ctx(), |wui| {
+                                wui.horizontal(|top_ui| {
+                                    if top_ui.button("80x25 Console").clicked() {
+                                        *is_console_open = !*is_console_open;
+                                    }
+                                });
+                                wui.separator();
+                                let mut adapter = EguiBackendAdapter::new(wui);
+                                UiHost::render_session(&mut adapter, sess);
+                            });
+                        if !is_open {
+                            sess.push_event(UiEvent {
+                                session_id: sid,
+                                tab_id: active_tab,
+                                elem_id: 0,
+                                evt_type: THINS_EVT_WINDOW_CLOSE,
+                                val: 0,
+                                text: String::new(),
+                            });
+                        }
+                        while let Some(evt) = sess.pop_event() {
+                            events_to_send.push((sess.owner_ip, sess.reply_port, evt));
+                        }
                     }
-                    while let Some(evt) = sess.pop_event() {
-                        events_to_send.push((sess.owner_ip, sess.reply_port, evt));
+                }
+            });
+
+            core.send_ui_events(events_to_send);
+        }
+
+        for (sid, title, attached, reset_requested, chunks) in console_rx_updates {
+            self.sync_console(sid, &title, attached, reset_requested, chunks);
+        }
+
+        let active_set: HashSet<u16> = session_ids.iter().copied().collect();
+        self.consoles.retain(|sid, _| active_set.contains(sid));
+        self.console_open.retain(|sid, _| active_set.contains(sid));
+
+        let mut outbound_console_tx: Vec<(u16, SocketAddrV4, Vec<u8>)> = Vec::new();
+        for sid in session_ids {
+            let mut open = self.console_open.get(&sid).copied().unwrap_or(false);
+            if open {
+                if let Some(console) = self.consoles.get_mut(&sid) {
+                    console.show_window(ctx, &mut open);
+                }
+                self.console_open.insert(sid, open);
+            }
+            if let Some(console) = self.consoles.get_mut(&sid) {
+                if let Some(&dest) = session_endpoints.get(&sid) {
+                    for chunk in console.drain_tx() {
+                        outbound_console_tx.push((sid, dest, chunk));
                     }
                 }
             }
-        });
+        }
 
-        core.send_ui_events(events_to_send);
-        drop(core);
+        if !outbound_console_tx.is_empty() {
+            let mut core = lock_core(&self.core);
+            let now_ms = core.now_ms();
+            for (sid, dest, chunk) in outbound_console_tx {
+                let seq = core.udp.alloc_seq(sid);
+                if let Ok((hdr, payload)) = PacketRouter::encode_console_rx(sid, seq, &chunk) {
+                    let _ = core.udp.send_datagram(dest, &hdr, &payload, now_ms);
+                }
+            }
+        }
 
-        // The network thread asks for a redraw when a datagram arrives; this keeps
-        // expired sessions and other slow changes visible.
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
 }
@@ -301,11 +415,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         native_options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
-            let net = spawn_network_thread(Arc::clone(&core), Box::new(move || ctx.request_repaint()))?;
+            let net =
+                spawn_network_thread(Arc::clone(&core), Box::new(move || ctx.request_repaint()))?;
             Ok(Box::new(ThinServerApp {
                 core,
                 _net: net,
                 _choice_groups: HashMap::new(),
+                consoles: HashMap::new(),
+                console_open: HashMap::new(),
             }))
         }),
     )

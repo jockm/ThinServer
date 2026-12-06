@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::SocketAddrV4;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,6 +18,7 @@ pub fn advertised_capabilities() -> u16 {
         | THINS_CAP_LONG_NAMES
         | THINS_CAP_META
         | THINS_CAP_HELLO
+        | THINS_CAP_CONSOLE
 }
 
 pub struct OutboundPacket {
@@ -25,12 +27,20 @@ pub struct OutboundPacket {
     pub payload: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ConsoleSessionState {
+    pub attached: bool,
+    pub reset_requested: bool,
+    pub inbound_to_ui: Vec<Vec<u8>>,
+}
+
 pub struct PacketRouter<'a> {
     pub policy: &'a mut PolicyGuard,
     pub sessions: &'a mut SessionStore,
     pub fs: &'a mut ClientFsManager,
     pub server_name: &'a str,
     pub advertise_port: u16,
+    pub consoles: &'a mut HashMap<u16, ConsoleSessionState>,
 }
 
 impl<'a> PacketRouter<'a> {
@@ -38,6 +48,7 @@ impl<'a> PacketRouter<'a> {
         policy: &'a mut PolicyGuard,
         sessions: &'a mut SessionStore,
         fs: &'a mut ClientFsManager,
+        consoles: &'a mut HashMap<u16, ConsoleSessionState>,
     ) -> Self {
         Self {
             policy,
@@ -45,6 +56,7 @@ impl<'a> PacketRouter<'a> {
             fs,
             server_name: "ThinServer",
             advertise_port: 9000,
+            consoles,
         }
     }
 
@@ -54,6 +66,7 @@ impl<'a> PacketRouter<'a> {
         fs: &'a mut ClientFsManager,
         server_name: &'a str,
         advertise_port: u16,
+        consoles: &'a mut HashMap<u16, ConsoleSessionState>,
     ) -> Self {
         Self {
             policy,
@@ -61,6 +74,7 @@ impl<'a> PacketRouter<'a> {
             fs,
             server_name,
             advertise_port,
+            consoles,
         }
     }
 
@@ -68,8 +82,46 @@ impl<'a> PacketRouter<'a> {
         let expired = self.policy.prune_expired(now_ms);
         for &sid in &expired {
             self.fs.close_all_for_session_everywhere(sid);
+            self.consoles.remove(&sid);
         }
         self.sessions.remove_sessions(&expired);
+    }
+
+    pub fn take_console_rx_for_ui(&mut self, session_id: u16) -> (bool, bool, Vec<Vec<u8>>) {
+        match self.consoles.get_mut(&session_id) {
+            Some(state) => {
+                let reset = std::mem::take(&mut state.reset_requested);
+                let chunks = std::mem::take(&mut state.inbound_to_ui);
+                (state.attached, reset, chunks)
+            }
+            None => (false, false, Vec::new()),
+        }
+    }
+
+    pub fn encode_console_rx(
+        session_id: u16,
+        seq: u16,
+        data: &[u8],
+    ) -> Result<(Header, Vec<u8>), u16> {
+        if data.is_empty() || data.len() + 4 > THINS_MAX_PAYLOAD_BYTES {
+            return Err(THINS_ERR_QUOTA_EXCEEDED);
+        }
+        let mut w = Writer::new(4 + data.len() + 2);
+        w.write_u16(data.len() as u16);
+        w.write_u16(0);
+        w.write_padded_bytes(data);
+        let payload = w.into_bytes();
+
+        let hdr = Header {
+            version: THINS_PROTO_VER,
+            msg_type: THINS_MSG_CONSOLE_RX,
+            flags: THINS_FLAG_ACK_REQ,
+            session_id,
+            seq,
+            payload_len: payload.len() as u16,
+            status: THINS_OK,
+        };
+        Ok((hdr, payload))
     }
 
     fn make_reply_header(req: &Header, msg_type: u8, status: u16, flags_extra: u16) -> Header {
@@ -241,10 +293,8 @@ impl<'a> PacketRouter<'a> {
                     title,
                     now_ms,
                 )?;
-                // Opening a session id that is already open (a client that reset, or a
-                // takeover) starts it afresh: files left open by its previous life would
-                // otherwise stay open (IN_USE, and counted against the open-file quota).
                 self.fs.close_all_for_session_everywhere(hdr.session_id);
+                self.consoles.remove(&hdr.session_id);
 
                 let mut w = Writer::new(8);
                 w.write_u16(self.policy.config.max_tabs_per_session as u16);
@@ -263,6 +313,7 @@ impl<'a> PacketRouter<'a> {
                 self.sessions
                     .close_session(self.policy, ip, port, hdr.session_id, now_ms)?;
                 self.fs.close_all_for_session(ip, hdr.session_id);
+                self.consoles.remove(&hdr.session_id);
                 Ok(Some(OutboundPacket {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
@@ -698,6 +749,76 @@ impl<'a> PacketRouter<'a> {
                 self.fs
                     .for_ip_mut(ip)
                     .set_meta(&path_str, meta_mask, attr_flags, mtime_secs)?;
+
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_CONSOLE_ATTACH => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let reset_requested = if payload.len() >= 2 {
+                    let mut c = Cursor::new(payload);
+                    (c.read_u16()? & 1) != 0
+                } else {
+                    false
+                };
+
+                let entry = self.consoles.entry(hdr.session_id).or_default();
+                entry.attached = true;
+                entry.reset_requested = reset_requested;
+
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_CONSOLE_DETACH => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                if let Some(entry) = self.consoles.get_mut(&hdr.session_id) {
+                    entry.attached = false;
+                }
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_CONSOLE_TX => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let is_attached = self
+                    .consoles
+                    .get(&hdr.session_id)
+                    .map(|c| c.attached)
+                    .unwrap_or(false);
+                if !is_attached {
+                    return Err(THINS_ERR_BAD_HANDLE);
+                }
+
+                if payload.len() < 4 {
+                    return Err(THINS_ERR_BAD_PACKET);
+                }
+                let mut c = Cursor::new(payload);
+                let data_len = c.read_u16()? as usize;
+                let _reserved = c.read_u16()?;
+                if data_len == 0 || data_len > THINS_MAX_PAYLOAD_BYTES {
+                    return Err(THINS_ERR_BAD_PACKET);
+                }
+                let data = c.read_padded_bytes(data_len)?;
+
+                let entry = self.consoles.entry(hdr.session_id).or_default();
+                entry.inbound_to_ui.push(data.to_vec());
 
                 Ok(Some(OutboundPacket {
                     dest: src,

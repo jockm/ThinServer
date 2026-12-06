@@ -5,6 +5,8 @@
 //! arrives. The window (or a test) shares the core through `Arc<Mutex<_>>` and only locks
 //! it to draw sessions and to send UI events, so round trips no longer wait for a frame.
 
+use std::collections::HashMap;
+
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::core::router::ConsoleSessionState;
 use crate::core::router::PacketRouter;
 use crate::fs::sandbox::ClientFsManager;
 use crate::net::udp::{InboundCheck, InboundDatagram, UdpBridge, UdpReceiver};
@@ -29,6 +32,7 @@ pub struct ServerCore {
     pub policy: PolicyGuard,
     pub sessions: SessionStore,
     pub fs: ClientFsManager,
+    pub consoles: HashMap<u16, ConsoleSessionState>,
     pub udp: UdpBridge,
     pub server_name: String,
     pub advertise_port: u16,
@@ -48,6 +52,7 @@ impl ServerCore {
             policy,
             sessions,
             fs,
+            consoles: HashMap::new(),
             udp,
             server_name,
             advertise_port,
@@ -67,6 +72,7 @@ impl ServerCore {
             &mut self.fs,
             &self.server_name,
             self.advertise_port,
+            &mut self.consoles,
         )
     }
 
