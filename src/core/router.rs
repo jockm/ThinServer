@@ -3,6 +3,7 @@ use std::net::SocketAddrV4;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::fs::sandbox::ClientFsManager;
+use crate::net::proxy::{NetProxyManager, THINS_NET_MAX_IO_BYTES};
 use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::{
     decode_element_record, encode_element_record, encode_server_hello_resp, encode_time_get_resp,
@@ -18,6 +19,7 @@ pub fn advertised_capabilities() -> u16 {
         | THINS_CAP_LONG_NAMES
         | THINS_CAP_META
         | THINS_CAP_HELLO
+        | THINS_CAP_NET_PROXY
         | THINS_CAP_CONSOLE
 }
 
@@ -41,6 +43,7 @@ pub struct PacketRouter<'a> {
     pub server_name: &'a str,
     pub advertise_port: u16,
     pub consoles: &'a mut HashMap<u16, ConsoleSessionState>,
+    pub net_proxy: Option<&'a mut NetProxyManager>,
 }
 
 impl<'a> PacketRouter<'a> {
@@ -57,6 +60,7 @@ impl<'a> PacketRouter<'a> {
             server_name: "ThinServer",
             advertise_port: 9000,
             consoles,
+            net_proxy: None,
         }
     }
 
@@ -75,7 +79,13 @@ impl<'a> PacketRouter<'a> {
             server_name,
             advertise_port,
             consoles,
+            net_proxy: None,
         }
+    }
+
+    pub fn with_net_proxy(mut self, net_proxy: &'a mut NetProxyManager) -> Self {
+        self.net_proxy = Some(net_proxy);
+        self
     }
 
     pub fn prune_expired_sessions(&mut self, now_ms: u64) {
@@ -83,6 +93,9 @@ impl<'a> PacketRouter<'a> {
         for &sid in &expired {
             self.fs.close_all_for_session_everywhere(sid);
             self.consoles.remove(&sid);
+            if let Some(np) = self.net_proxy.as_deref_mut() {
+                np.close_all_for_session(sid);
+            }
         }
         self.sessions.remove_sessions(&expired);
     }
@@ -295,6 +308,9 @@ impl<'a> PacketRouter<'a> {
                 )?;
                 self.fs.close_all_for_session_everywhere(hdr.session_id);
                 self.consoles.remove(&hdr.session_id);
+                if let Some(np) = self.net_proxy.as_deref_mut() {
+                    np.close_all_for_session(hdr.session_id);
+                }
 
                 let mut w = Writer::new(8);
                 w.write_u16(self.policy.config.max_tabs_per_session as u16);
@@ -314,6 +330,9 @@ impl<'a> PacketRouter<'a> {
                     .close_session(self.policy, ip, port, hdr.session_id, now_ms)?;
                 self.fs.close_all_for_session(ip, hdr.session_id);
                 self.consoles.remove(&hdr.session_id);
+                if let Some(np) = self.net_proxy.as_deref_mut() {
+                    np.close_all_for_session(hdr.session_id);
+                }
                 Ok(Some(OutboundPacket {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
@@ -824,6 +843,123 @@ impl<'a> PacketRouter<'a> {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
                     payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_NET_OPEN => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let proto = c.read_u16()?;
+                let remote_port = c.read_u16()?;
+                let net_flags = c.read_u16()?;
+                let host_len = c.read_u16()? as usize;
+                let host = c.read_padded_string(host_len, THINS_MAX_HOST_BYTES)?;
+
+                let max_sockets = self.policy.config.max_open_sockets_per_session;
+                let net_proxy = self
+                    .net_proxy
+                    .as_deref_mut()
+                    .ok_or(THINS_ERR_UNSUPPORTED_MSG)?;
+                let handle = net_proxy.open(
+                    hdr.session_id,
+                    proto,
+                    &host,
+                    remote_port,
+                    net_flags,
+                    max_sockets,
+                )?;
+
+                let mut w = Writer::new(4);
+                w.write_u16(handle);
+                w.write_u16(0);
+
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_NET_OPEN_RESP, THINS_OK, 0),
+                    payload: w.into_bytes(),
+                }))
+            }
+
+            THINS_MSG_NET_CLOSE => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let handle = c.read_u16()?;
+
+                let net_proxy = self
+                    .net_proxy
+                    .as_deref_mut()
+                    .ok_or(THINS_ERR_UNSUPPORTED_MSG)?;
+                net_proxy.close(hdr.session_id, handle)?;
+
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_NET_READ => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let handle = c.read_u16()?;
+                let max_bytes = c.read_u16()?;
+
+                let net_proxy = self
+                    .net_proxy
+                    .as_deref_mut()
+                    .ok_or(THINS_ERR_UNSUPPORTED_MSG)?;
+                let (data, eof) = net_proxy.read(hdr.session_id, handle, max_bytes)?;
+
+                let mut w = Writer::new(4 + data.len() + 2);
+                w.write_u16(handle);
+                w.write_u16(data.len() as u16);
+                w.write_padded_bytes(&data);
+
+                let flags_extra = if eof { THINS_FLAG_EOF } else { 0 };
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(
+                        hdr,
+                        THINS_MSG_NET_READ_RESP,
+                        THINS_OK,
+                        flags_extra,
+                    ),
+                    payload: w.into_bytes(),
+                }))
+            }
+
+            THINS_MSG_NET_WRITE => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let handle = c.read_u16()?;
+                let data_len = c.read_u16()? as usize;
+                if data_len > THINS_NET_MAX_IO_BYTES {
+                    return Err(THINS_ERR_BAD_PACKET);
+                }
+                let data = c.read_padded_bytes(data_len)?;
+
+                let net_proxy = self
+                    .net_proxy
+                    .as_deref_mut()
+                    .ok_or(THINS_ERR_UNSUPPORTED_MSG)?;
+                let written = net_proxy.write(hdr.session_id, handle, data)?;
+
+                let mut w = Writer::new(4);
+                w.write_u16(handle);
+                w.write_u16(written);
+
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_NET_WRITE_RESP, THINS_OK, 0),
+                    payload: w.into_bytes(),
                 }))
             }
 

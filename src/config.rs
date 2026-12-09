@@ -39,6 +39,7 @@ pub struct ServerConfig {
     pub max_tabs_per_session: usize,
     pub max_elems_per_tab: usize,
     pub max_open_files_per_session: usize,
+    pub max_open_sockets_per_session: usize,
     pub session_idle_timeout_ms: u64,
     pub takeover_policy: u16,
     pub clients: Vec<ClientEntryConfig>,
@@ -56,6 +57,7 @@ impl Default for ServerConfig {
             max_tabs_per_session: 16,
             max_elems_per_tab: 128,
             max_open_files_per_session: 16,
+            max_open_sockets_per_session: 16,
             session_idle_timeout_ms: 60_000,
             takeover_policy: THINS_TAKEOVER_SAME_IP,
             clients: vec![ClientEntryConfig {
@@ -126,6 +128,7 @@ impl ServerConfig {
             max_tabs_per_session: self.max_tabs_per_session,
             max_elems_per_tab: self.max_elems_per_tab,
             max_open_files_per_session: self.max_open_files_per_session,
+            max_open_sockets_per_session: self.max_open_sockets_per_session,
             session_idle_timeout_ms: self.session_idle_timeout_ms,
             takeover_policy: self.takeover_policy,
         }

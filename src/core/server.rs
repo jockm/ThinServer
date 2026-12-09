@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use crate::core::router::ConsoleSessionState;
 use crate::core::router::PacketRouter;
 use crate::fs::sandbox::ClientFsManager;
+use crate::net::proxy::NetProxyManager;
 use crate::net::udp::{InboundCheck, InboundDatagram, UdpBridge, UdpReceiver};
 use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::Header;
@@ -33,6 +34,7 @@ pub struct ServerCore {
     pub sessions: SessionStore,
     pub fs: ClientFsManager,
     pub consoles: HashMap<u16, ConsoleSessionState>,
+    pub net_proxy: NetProxyManager,
     pub udp: UdpBridge,
     pub server_name: String,
     pub advertise_port: u16,
@@ -53,6 +55,7 @@ impl ServerCore {
             sessions,
             fs,
             consoles: HashMap::new(),
+            net_proxy: NetProxyManager::new(),
             udp,
             server_name,
             advertise_port,
@@ -74,6 +77,7 @@ impl ServerCore {
             self.advertise_port,
             &mut self.consoles,
         )
+        .with_net_proxy(&mut self.net_proxy)
     }
 
     /// Handles one inbound datagram: an `ACK` clears a pending retransmission; a

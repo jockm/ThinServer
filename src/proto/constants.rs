@@ -9,6 +9,7 @@ pub const THINS_MAX_TITLE_BYTES: usize = 64;
 pub const THINS_MAX_TEXT_BYTES: usize = 128;
 pub const THINS_MAX_PATH_BYTES: usize = 256;
 pub const THINS_MAX_NAME_BYTES: usize = 255;
+pub const THINS_MAX_HOST_BYTES: usize = 255;
 pub const THINS_MAX_SERVER_NAME_BYTES: usize = 64;
 pub const THINS_MAX_ELEMS_PER_MSG: usize = 32;
 pub const THINS_MAX_LIST_ENTRIES_PER_MSG: usize = 24;
@@ -67,7 +68,7 @@ pub const THINS_MSG_FILE_SETMETA: u8 = 0x4E;
 pub const THINS_MSG_TIME_GET: u8 = 0x50;
 pub const THINS_MSG_TIME_GET_RESP: u8 = 0x51;
 
-// Reserved network proxy message types (0x70..0x7F)
+// Network proxy message types (0x70..0x7F)
 pub const THINS_MSG_NET_OPEN: u8 = 0x70;
 pub const THINS_MSG_NET_OPEN_RESP: u8 = 0x71;
 pub const THINS_MSG_NET_CLOSE: u8 = 0x72;
@@ -76,7 +77,12 @@ pub const THINS_MSG_NET_READ_RESP: u8 = 0x74;
 pub const THINS_MSG_NET_WRITE: u8 = 0x75;
 pub const THINS_MSG_NET_WRITE_RESP: u8 = 0x76;
 
-// Reserved serial console message types (0x80..0x8F)
+// Network proxy protocol selectors (u16)
+pub const THINS_NET_PROTO_TCP: u16 = 1;
+pub const THINS_NET_PROTO_UDP: u16 = 2;
+pub const THINS_NET_IO_HDR_BYTES: usize = 4;
+
+// Serial console message types (0x80..0x8F)
 pub const THINS_MSG_CONSOLE_ATTACH: u8 = 0x80;
 pub const THINS_MSG_CONSOLE_DETACH: u8 = 0x81;
 pub const THINS_MSG_CONSOLE_TX: u8 = 0x82;

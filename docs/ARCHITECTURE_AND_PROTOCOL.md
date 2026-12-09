@@ -48,9 +48,9 @@ Rather than embedding local display controllers, font rasterizers, or mass-stora
   * Sessionless requests (`session_id = 0`: `SERVER_HELLO`, `TIME_GET`) are never suppressed: they change nothing, and are simply answered again.
   * File `READ` and `WRITE` operations carry explicit 32-bit byte offsets (`offset_lo`, `offset_hi`), making retries idempotent over UDP.
 * **Quotas, Read-Only Mode & Lease Timeouts:**
-  * Enforces caps on concurrent sessions (`max_sessions`), tabs per window (`max_tabs_per_session`), elements per tab (`max_elems_per_tab`), open files per session (`max_open_files_per_session`), and string/path lengths.
+  * Enforces caps on concurrent sessions (`max_sessions`), tabs per window (`max_tabs_per_session`), elements per tab (`max_elems_per_tab`), open files per session (`max_open_files_per_session`), open proxy sockets per session (`max_open_sockets_per_session`), and string/path lengths.
   * A read-only server or sandbox (`read_only`) rejects mutating file/directory operations with `THINS_ERR_ACCESS_DENIED`.
-  * Inactive sessions expire after `session_idle_timeout_ms`, automatically releasing UI resources and closing open file handles.
+  * Inactive sessions expire after `session_idle_timeout_ms`, automatically releasing UI resources and closing open file handles and proxy sockets.
 
 ---
 
@@ -117,10 +117,29 @@ All multi-byte integers are **unsigned** and **little-endian**. `u32` quantities
 * **`THINS_MSG_FILE_SETMETA` (`0x4E`)** — Sets attributes (`THINS_META_ATTR`) and/or modification time (`THINS_META_MTIME`), replying with `ACK` or `ERROR`.
 * **`THINS_MSG_TIME_GET` (`0x50`) / `THINS_MSG_TIME_GET_RESP` (`0x51`)** — Allowed without an open session; returns `secs_lo`, `secs_hi`, `millis`, `tz_west`, `tz_minutes`, `dst`.
 
-### 3.7 Reserved Groups (Not Yet Implemented)
+### 3.7 Network Proxy (`0x70..0x7F`, `THINS_CAP_NET_PROXY`)
 
-These opcodes are reserved and defined as constants, but the server does not handle them yet: it answers them with `THINS_ERR_UNSUPPORTED_MSG`, and does not set their capability bits. Their payloads will be specified when they are built.
+Implemented via `NetProxyManager` (`src/net/proxy.rs`), wired into `ServerCore` and `PacketRouter`. Advertises `THINS_CAP_NET_PROXY` (`1 << 5`). All proxy sockets are non-blocking, scoped to the owning `session_id`, capped by `max_open_sockets_per_session` (default `16`), and automatically closed on `SESSION_CLOSE`, session reopen/takeover, or idle session expiry. Accessing another session's handle returns `THINS_ERR_BAD_HANDLE`.
 
-* **Network proxy (`0x70..0x7F`, `THINS_CAP_NET_PROXY`)** — `NET_OPEN` (`0x70`) / `NET_OPEN_RESP` (`0x71`), `NET_CLOSE` (`0x72`), `NET_READ` (`0x73`) / `NET_READ_RESP` (`0x74`), `NET_WRITE` (`0x75`) / `NET_WRITE_RESP` (`0x76`): TCP and UDP connections opened through the host, owned by a session.
-* **Serial console (`0x80..0x8F`, `THINS_CAP_CONSOLE`)** — `CONSOLE_ATTACH` (`0x80`), `CONSOLE_DETACH` (`0x81`), `CONSOLE_TX` (`0x82`), `CONSOLE_RX` (`0x83`): a terminal byte stream in each direction, one per session.
+* **`THINS_MSG_NET_OPEN` (`0x70`)** — Payload: `proto (u16)` (`THINS_NET_PROTO_TCP = 1` or `THINS_NET_PROTO_UDP = 2`), `remote_port (u16)` (`1..=65535`), `flags (u16)` (`0`), `host_len (u16)` (`1..=THINS_MAX_HOST_BYTES`), `host[align2(host_len)]`. Resolves `(host, remote_port)`, opens a non-blocking TCP stream (with a 2s connect timeout) or connected UDP socket, and replies with `NET_OPEN_RESP`.
+* **`THINS_MSG_NET_OPEN_RESP` (`0x71`)** — Payload: `handle (u16)`, `reserved (u16)` (`0`).
+* **`THINS_MSG_NET_CLOSE` (`0x72`)** — Payload: `handle (u16)`. Closes the socket and replies with `THINS_MSG_ACK`.
+* **`THINS_MSG_NET_READ` (`0x73`)** — Payload: `handle (u16)`, `max_bytes (u16)` (clamped to `THINS_NET_MAX_IO_BYTES = 1020`). Non-blocking: if no data is ready (`WouldBlock`), replies with `data_len = 0` and no `THINS_FLAG_EOF`.
+* **`THINS_MSG_NET_READ_RESP` (`0x74`)** — Payload: `handle (u16)`, `data_len (u16)`, `data[align2(data_len)]`. Header `flags` sets `THINS_FLAG_EOF` when a TCP stream reaches EOF (`0` bytes read).
+* **`THINS_MSG_NET_WRITE` (`0x75`)** — Payload: `handle (u16)`, `data_len (u16)` (`<= 1020`), `data[align2(data_len)]`. Writes to the socket without blocking (`0` bytes on `WouldBlock`) and replies with `NET_WRITE_RESP`.
+* **`THINS_MSG_NET_WRITE_RESP` (`0x76`)** — Payload: `handle (u16)`, `written (u16)`.
+
+### 3.8 Serial Console (`0x80..0x8F`, `THINS_CAP_CONSOLE`)
+
+Implemented in `PacketRouter` (`ConsoleSessionState`) and `SerialConsoleWindow` (`src/ui/serial_console.rs`). Advertises `THINS_CAP_CONSOLE` (`1 << 6`) and provides one bidirectional terminal byte stream per session:
+
+* **`THINS_MSG_CONSOLE_ATTACH` (`0x80`)** — Optional `flags (u16)` (bit `0` requests a terminal reset). Marks the session's console attached and replies with `THINS_MSG_ACK`.
+* **`THINS_MSG_CONSOLE_DETACH` (`0x81`)** — Empty payload. Detaches the session's console and replies with `THINS_MSG_ACK`.
+* **`THINS_MSG_CONSOLE_TX` (`0x82`)** — Client-to-UI stream (requires attached console, else `THINS_ERR_BAD_HANDLE`). Payload: `data_len (u16)` (`1..=1024`), `reserved (u16)`, `data[align2(data_len)]`. Queues bytes for the UI console window and replies with `THINS_MSG_ACK`.
+* **`THINS_MSG_CONSOLE_RX` (`0x83`)** — UI-to-client stream (sent with `THINS_FLAG_ACK_REQ`). Payload: `data_len (u16)`, `reserved (u16)`, `data[align2(data_len)]`.
+
+### 3.9 Reserved Groups (Not Yet Implemented)
+
+These opcodes are reserved, but the server does not handle them yet: it answers them with `THINS_ERR_UNSUPPORTED_MSG`, and does not set their capability bits. Their payloads will be specified when they are built.
+
 * **Framebuffer (`0x60..0x6F`)** — Kept for the framebuffer / VNC-like layer (section 1).
