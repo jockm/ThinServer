@@ -75,6 +75,16 @@ impl NinePServer {
         let local_addr = listener.local_addr()?;
         listener.set_nonblocking(true)?;
 
+        if !local_addr.ip().is_loopback()
+            && !enforce_allowlist
+            && registry.has_unrestricted_command_endpoints()
+        {
+            eprintln!(
+                "WARNING: 9P2000 server on {local_addr} has enforce_allowlist=false and \
+                 command endpoint(s) without per-endpoint allowed_ips."
+            );
+        }
+
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let shared = Arc::new(SharedState {
@@ -104,7 +114,7 @@ impl NinePServer {
                             let st = Arc::clone(&shared);
                             let _ = thread::Builder::new()
                                 .name("thinsrv-9p-conn".to_string())
-                                .spawn(move || handle_connection(stream, st));
+                                .spawn(move || handle_connection(stream, peer.ip(), st));
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(ACCEPT_POLL_MS));
@@ -220,11 +230,16 @@ impl SharedState {
 
         if let Some(ep) = self.registry.get(rel) {
             let now = now_unix_secs();
+            let mode = if self.registry.is_read_only(rel) {
+                0o444
+            } else {
+                ep.mode()
+            };
             return Ok(Stat {
                 stype: 0,
                 dev: 0,
                 qid: Qid::file(qid_hash(rel), 0),
-                mode: ep.mode(),
+                mode,
                 atime: now,
                 mtime: now,
                 length: ep.length(),
@@ -330,11 +345,16 @@ impl SharedState {
                 }
             } else {
                 let ep = child.handler.as_ref();
+                let mode = if self.registry.is_read_only(&child_rel) {
+                    0o444
+                } else {
+                    ep.map(|h| h.mode()).unwrap_or(0o444)
+                };
                 Stat {
                     stype: 0,
                     dev: 0,
                     qid: Qid::file(qid_hash(&child_rel), 0),
-                    mode: ep.map(|h| h.mode()).unwrap_or(0o444),
+                    mode,
                     atime: now,
                     mtime: now,
                     length: ep.map(|h| h.length()).unwrap_or(0),
@@ -368,14 +388,16 @@ struct FidState {
 
 struct ConnState {
     msize: u32,
+    peer_ip: IpAddr,
     fids: BTreeMap<u32, FidState>,
     shared: Arc<SharedState>,
 }
 
 impl ConnState {
-    fn new(shared: Arc<SharedState>) -> Self {
+    fn new(peer_ip: IpAddr, shared: Arc<SharedState>) -> Self {
         Self {
             msize: shared.max_msize,
+            peer_ip,
             fids: BTreeMap::new(),
             shared,
         }
@@ -564,11 +586,14 @@ impl ConnState {
                 }
 
                 if f.is_virtual_ep {
+                    if !shared.registry.allows_ip(&f.path, self.peer_ip) {
+                        return Err("access denied: client IP not allowed for endpoint".to_string());
+                    }
                     let ep = shared
                         .registry
                         .get(&f.path)
                         .ok_or_else(|| "endpoint not found".to_string())?;
-                    if wants_write && !ep.is_writable() {
+                    if wants_write && (shared.registry.is_read_only(&f.path) || !ep.is_writable()) {
                         return Err("endpoint is read-only".to_string());
                     }
                     f.virtual_snapshot = None;
@@ -702,6 +727,9 @@ impl ConnState {
                 }
 
                 if f.is_virtual_ep {
+                    if !shared.registry.allows_ip(&f.path, self.peer_ip) {
+                        return Err("access denied: client IP not allowed for endpoint".to_string());
+                    }
                     let ep = shared
                         .registry
                         .get(&f.path)
@@ -752,6 +780,12 @@ impl ConnState {
                 }
 
                 if f.is_virtual_ep {
+                    if !shared.registry.allows_ip(&f.path, self.peer_ip) {
+                        return Err("access denied: client IP not allowed for endpoint".to_string());
+                    }
+                    if shared.registry.is_read_only(&f.path) {
+                        return Err("endpoint is read-only".to_string());
+                    }
                     let ep = shared
                         .registry
                         .get(&f.path)
@@ -862,8 +896,8 @@ impl ConnState {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, shared: Arc<SharedState>) {
-    let mut conn = ConnState::new(shared);
+fn handle_connection(mut stream: TcpStream, peer_ip: IpAddr, shared: Arc<SharedState>) {
+    let mut conn = ConnState::new(peer_ip, shared);
     loop {
         let max_size = conn.msize.max(MIN_MSIZE);
         let frame = match read_tmessage(&mut stream, max_size) {

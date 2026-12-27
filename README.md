@@ -50,7 +50,16 @@ cargo run --example install_hooks
 cargo run
 ```
 
-By default, `thinsrv` binds to `0.0.0.0:9000`, allows `127.0.0.1`, and serves files from `./thinsrv_root`. Update `PolicyConfig` in `src/main.rs` to add your FPGA board or LAN client IPv4 addresses.
+By default, `thinsrv` binds to `0.0.0.0:9000`, allows `127.0.0.1`, and serves files from `./thinsrv_root`. Use `--config <path.toml>` to configure clients, quotas, and optional 9P2000 serving, and `--minimized` to start with the window minimized.
+
+## Security & Threat Model
+
+`thinsrv` is designed for **trusted LANs and private VPNs** (such as Tailscale or WireGuard). It is **not** intended to be exposed directly to the public internet without a VPN or TLS terminator in front of TCP ports.
+
+- **No built-in transport encryption:** Pin-constrained and 16-bit UDP clients cannot comfortably run TLS/DTLS, so traffic relies on network-layer security (LAN isolation, WireGuard/Tailscale, or SSH tunneling).
+- **IP allowlisting & sandboxing:** Both the UDP server and the optional 9P2000 TCP server enforce `enforce_allowlist = true` by default, root-jail all file operations (clamping `..` and rejecting symlink escapes), and support `read_only` mode.
+- **Safe 9P2000 defaults:** The optional 9P2000 server is disabled by default (`enabled = false`) and binds to `127.0.0.1:5640`. Command endpoints execute directly without a shell, enforce execution timeouts and output caps, and should be restricted with per-endpoint ACLs (`allowed_ips` and/or `read_only = true`) whenever binding beyond loopback.
+- **Startup warning:** If 9P2000 is bound to a non-loopback address with `enforce_allowlist = false` and any `command` endpoint lacks `allowed_ips`, `thinsrv` logs a warning to stderr.
 
 ## License
 

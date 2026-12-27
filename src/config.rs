@@ -23,6 +23,8 @@ pub struct NinePEndpointConfig {
     pub timeout_ms: u64,
     pub max_output_bytes: usize,
     pub description: Option<String>,
+    pub read_only: Option<bool>,
+    pub allowed_ips: Option<Vec<Ipv4Addr>>,
 }
 
 impl Default for NinePEndpointConfig {
@@ -37,6 +39,8 @@ impl Default for NinePEndpointConfig {
             timeout_ms: DEFAULT_COMMAND_TIMEOUT_MS,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             description: None,
+            read_only: None,
+            allowed_ips: None,
         }
     }
 }

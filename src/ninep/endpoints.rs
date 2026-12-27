@@ -1,7 +1,8 @@
 //! Virtual 9P2000 endpoint registry: built-in Rust functions and external programs.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -309,10 +310,33 @@ pub struct VirtualChild {
 
 type BuiltinFactory = Arc<dyn Fn() -> Arc<dyn EndpointHandler> + Send + Sync>;
 
+#[derive(Debug, Clone, Default)]
+pub struct EndpointAcl {
+    pub read_only: bool,
+    pub allowed_ips: Option<HashSet<Ipv4Addr>>,
+}
+
+impl EndpointAcl {
+    pub fn allows_ip(&self, ip: IpAddr) -> bool {
+        let Some(allowed) = &self.allowed_ips else {
+            return true;
+        };
+        match ip {
+            IpAddr::V4(v4) => allowed.contains(&v4),
+            IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .map(|v4| allowed.contains(&v4))
+                .unwrap_or(false),
+        }
+    }
+}
+
 /// Registry of virtual 9P2000 endpoints keyed by normalized relative path (e.g. `"ctl/echo"`).
 #[derive(Default)]
 pub struct EndpointRegistry {
     endpoints: BTreeMap<String, Arc<dyn EndpointHandler>>,
+    acls: BTreeMap<String, EndpointAcl>,
+    command_paths: BTreeSet<String>,
     virtual_dirs: BTreeSet<String>,
     factories: HashMap<String, BuiltinFactory>,
 }
@@ -341,6 +365,16 @@ impl EndpointRegistry {
         raw_path: &str,
         handler: Arc<dyn EndpointHandler>,
     ) -> Result<(), String> {
+        self.register_endpoint_with_acl(raw_path, handler, EndpointAcl::default())
+    }
+
+    /// Register an endpoint with an explicit per-endpoint ACL.
+    pub fn register_endpoint_with_acl(
+        &mut self,
+        raw_path: &str,
+        handler: Arc<dyn EndpointHandler>,
+        acl: EndpointAcl,
+    ) -> Result<(), String> {
         let path = normalize_virtual_path(raw_path)?;
         if path.is_empty() {
             return Err("endpoint path cannot be root".to_string());
@@ -358,6 +392,7 @@ impl EndpointRegistry {
             }
             self.virtual_dirs.insert(parent);
         }
+        self.acls.insert(path.clone(), acl);
         self.endpoints.insert(path, handler);
         Ok(())
     }
@@ -365,6 +400,7 @@ impl EndpointRegistry {
     /// Register endpoints declared in TOML configuration.
     pub fn register_from_config(&mut self, configs: &[NinePEndpointConfig]) -> Result<(), String> {
         for cfg in configs {
+            let is_command = cfg.kind == EndpointKind::Command;
             let handler: Arc<dyn EndpointHandler> = match cfg.kind {
                 EndpointKind::Builtin => {
                     let name = cfg.handler.as_deref().ok_or_else(|| {
@@ -397,9 +433,44 @@ impl EndpointRegistry {
                     )?)
                 }
             };
-            self.register_endpoint(&cfg.path, handler)?;
+            let acl = EndpointAcl {
+                read_only: cfg.read_only.unwrap_or(false),
+                allowed_ips: cfg
+                    .allowed_ips
+                    .as_ref()
+                    .map(|ips| ips.iter().copied().collect()),
+            };
+            let norm = normalize_virtual_path(&cfg.path)?;
+            self.register_endpoint_with_acl(&cfg.path, handler, acl)?;
+            if is_command {
+                self.command_paths.insert(norm);
+            }
         }
         Ok(())
+    }
+
+    pub fn get_acl(&self, path: &str) -> Option<&EndpointAcl> {
+        self.acls.get(path)
+    }
+
+    pub fn is_read_only(&self, path: &str) -> bool {
+        self.acls.get(path).map(|a| a.read_only).unwrap_or(false)
+    }
+
+    pub fn allows_ip(&self, path: &str, ip: IpAddr) -> bool {
+        self.acls
+            .get(path)
+            .map(|a| a.allows_ip(ip))
+            .unwrap_or(true)
+    }
+
+    pub fn has_unrestricted_command_endpoints(&self) -> bool {
+        self.command_paths.iter().any(|p| {
+            self.acls
+                .get(p)
+                .map(|a| a.allowed_ips.is_none())
+                .unwrap_or(true)
+        })
     }
 
     pub fn len(&self) -> usize {

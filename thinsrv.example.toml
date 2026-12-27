@@ -41,6 +41,8 @@ handler = "status"
 path = "ctl/echo"
 kind = "builtin"
 handler = "echo"
+# read_only = false
+# allowed_ips = ["127.0.0.1"]
 
 # [[ninep.endpoints]]
 # path = "bin/date"
@@ -49,3 +51,5 @@ handler = "echo"
 # args = ["-u"]
 # mode = "exec_on_read" # or "stdin_stdout"
 # timeout_ms = 5000
+# read_only = true
+# allowed_ips = ["127.0.0.1"]

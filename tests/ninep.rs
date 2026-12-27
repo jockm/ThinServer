@@ -544,3 +544,112 @@ fn test_ninep_read_only_enforcement() {
     srv.stop();
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_ninep_per_endpoint_acls() {
+    let root = make_temp_dir("acl");
+    let toml_cfg = r#"
+[[ninep.endpoints]]
+path = "ctl/ro_echo"
+kind = "builtin"
+handler = "echo"
+read_only = true
+
+[[ninep.endpoints]]
+path = "sys/restricted"
+kind = "builtin"
+handler = "status"
+allowed_ips = ["10.0.0.42"]
+
+[[ninep.endpoints]]
+path = "bin/unrestricted_cmd"
+kind = "command"
+command = "echo"
+args = ["hi"]
+"#;
+    let cfg: ServerConfig = toml::from_str(toml_cfg).unwrap();
+    let mut reg = EndpointRegistry::new();
+    reg.register_from_config(&cfg.ninep.endpoints).unwrap();
+    assert!(reg.has_unrestricted_command_endpoints());
+
+    let srv = NinePServer::spawn(
+        "127.0.0.1:0",
+        root.clone(),
+        false,
+        HashSet::new(),
+        false,
+        DEFAULT_MSIZE,
+        "ThinACL".to_string(),
+        Arc::new(reg),
+        None,
+    )
+    .unwrap();
+
+    let mut conn = TcpStream::connect(srv.local_addr()).unwrap();
+    let _ = rpc(
+        &mut conn,
+        NOTAG,
+        &Tmessage::Version {
+            msize: 8192,
+            version: NINEP_VERSION.to_string(),
+        },
+    );
+    let _ = rpc(
+        &mut conn,
+        1,
+        &Tmessage::Attach {
+            fid: 1,
+            afid: NOFID,
+            uname: "tester".to_string(),
+            aname: "".to_string(),
+        },
+    );
+
+    // read_only = true blocks write-open on writable echo endpoint.
+    assert!(matches!(
+        rpc(
+            &mut conn,
+            2,
+            &Tmessage::Walk {
+                fid: 1,
+                newfid: 2,
+                wnames: vec!["ctl".to_string(), "ro_echo".to_string()],
+            },
+        ),
+        Rmessage::Walk { wqids } if wqids.len() == 2
+    ));
+    match rpc(&mut conn, 3, &Tmessage::Open { fid: 2, mode: ORDWR }) {
+        Rmessage::Error { ename } => assert!(ename.contains("read-only")),
+        other => panic!("expected read-only error, got {other:?}"),
+    }
+    assert!(matches!(
+        rpc(&mut conn, 4, &Tmessage::Open { fid: 2, mode: OREAD }),
+        Rmessage::Open { .. }
+    ));
+    assert!(matches!(
+        rpc(&mut conn, 5, &Tmessage::Clunk { fid: 2 }),
+        Rmessage::Clunk
+    ));
+
+    // allowed_ips blocks 127.0.0.1 when only 10.0.0.42 is allowed.
+    assert!(matches!(
+        rpc(
+            &mut conn,
+            6,
+            &Tmessage::Walk {
+                fid: 1,
+                newfid: 3,
+                wnames: vec!["sys".to_string(), "restricted".to_string()],
+            },
+        ),
+        Rmessage::Walk { wqids } if wqids.len() == 2
+    ));
+    match rpc(&mut conn, 7, &Tmessage::Open { fid: 3, mode: OREAD }) {
+        Rmessage::Error { ename } => assert!(ename.contains("access denied")),
+        other => panic!("expected access denied error, got {other:?}"),
+    }
+
+    drop(conn);
+    srv.stop();
+    let _ = fs::remove_dir_all(&root);
+}
