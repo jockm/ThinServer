@@ -2,6 +2,7 @@ pub mod config;
 pub mod core;
 pub mod fs;
 pub mod net;
+pub mod ninep;
 pub mod policy;
 pub mod proto;
 pub mod state;

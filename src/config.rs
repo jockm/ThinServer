@@ -5,7 +5,67 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use crate::ninep::endpoints::{
+    EndpointKind, EndpointMode, DEFAULT_COMMAND_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_BYTES,
+};
+use crate::ninep::proto::DEFAULT_MSIZE;
 use crate::policy::guard::{PolicyConfig, THINS_TAKEOVER_SAME_IP};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct NinePEndpointConfig {
+    pub path: String,
+    pub kind: EndpointKind,
+    pub handler: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub mode: EndpointMode,
+    pub timeout_ms: u64,
+    pub max_output_bytes: usize,
+    pub description: Option<String>,
+}
+
+impl Default for NinePEndpointConfig {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            kind: EndpointKind::Builtin,
+            handler: None,
+            command: None,
+            args: Vec::new(),
+            mode: EndpointMode::ExecOnRead,
+            timeout_ms: DEFAULT_COMMAND_TIMEOUT_MS,
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            description: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct NinePConfig {
+    pub enabled: bool,
+    pub bind_addr: String,
+    pub root_dir: Option<PathBuf>,
+    pub read_only: Option<bool>,
+    pub enforce_allowlist: Option<bool>,
+    pub msize: u32,
+    pub endpoints: Vec<NinePEndpointConfig>,
+}
+
+impl Default for NinePConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_addr: "127.0.0.1:5640".to_string(),
+            root_dir: None,
+            read_only: None,
+            enforce_allowlist: None,
+            msize: DEFAULT_MSIZE,
+            endpoints: Vec::new(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -42,6 +102,8 @@ pub struct ServerConfig {
     pub max_open_sockets_per_session: usize,
     pub session_idle_timeout_ms: u64,
     pub takeover_policy: u16,
+    pub start_minimized: bool,
+    pub ninep: NinePConfig,
     pub clients: Vec<ClientEntryConfig>,
 }
 
@@ -60,6 +122,8 @@ impl Default for ServerConfig {
             max_open_sockets_per_session: 16,
             session_idle_timeout_ms: 60_000,
             takeover_policy: THINS_TAKEOVER_SAME_IP,
+            start_minimized: false,
+            ninep: NinePConfig::default(),
             clients: vec![ClientEntryConfig {
                 ip: Ipv4Addr::new(127, 0, 0, 1),
                 root_dir: None,
@@ -78,8 +142,17 @@ pub struct ResolvedClientPolicy {
 
 impl ServerConfig {
     pub fn from_cli_args() -> Result<Self, String> {
-        let mut args = std::env::args().skip(1);
+        Self::from_args(std::env::args().skip(1))
+    }
+
+    pub fn from_args<I, S>(args: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut args = args.into_iter().map(Into::into);
         let mut config_path: Option<String> = None;
+        let mut start_minimized = false;
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -89,8 +162,11 @@ impl ServerConfig {
                         .ok_or_else(|| "Expected file path after --config".to_string())?;
                     config_path = Some(path);
                 }
+                "--minimized" => {
+                    start_minimized = true;
+                }
                 "-h" | "--help" => {
-                    return Err("Usage: thinsrv [--config <path.toml>]".to_string());
+                    return Err("Usage: thinsrv [--config <path.toml>] [--minimized]".to_string());
                 }
                 other if !other.starts_with('-') && config_path.is_none() => {
                     config_path = Some(other.to_string());
@@ -101,15 +177,21 @@ impl ServerConfig {
             }
         }
 
-        match config_path {
+        let mut cfg = match config_path {
             Some(path) => {
                 let raw = fs::read_to_string(&path)
                     .map_err(|e| format!("Failed to read config '{path}': {e}"))?;
                 toml::from_str(&raw)
-                    .map_err(|e| format!("Failed to parse TOML in '{path}': {e}"))
+                    .map_err(|e| format!("Failed to parse TOML in '{path}': {e}"))?
             }
-            None => Ok(Self::default()),
+            None => Self::default(),
+        };
+
+        if start_minimized {
+            cfg.start_minimized = true;
         }
+
+        Ok(cfg)
     }
 
     pub fn advertise_port(&self) -> u16 {
@@ -149,5 +231,31 @@ impl ServerConfig {
             );
         }
         map
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cli_minimized_flag() {
+        let default_cfg = ServerConfig::from_args(Vec::<String>::new()).unwrap();
+        assert!(!default_cfg.start_minimized);
+
+        let min_cfg = ServerConfig::from_args(["--minimized"]).unwrap();
+        assert!(min_cfg.start_minimized);
+
+        let help_err = ServerConfig::from_args(["--help"]).unwrap_err();
+        assert!(help_err.contains("--minimized"));
+    }
+
+    #[test]
+    fn test_toml_start_minimized_and_cli_override() {
+        let parsed: ServerConfig = toml::from_str("start_minimized = true\n").unwrap();
+        assert!(parsed.start_minimized);
+
+        let parsed_default: ServerConfig = toml::from_str("server_name = \"Test\"\n").unwrap();
+        assert!(!parsed_default.start_minimized);
     }
 }

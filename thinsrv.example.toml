@@ -22,3 +22,30 @@ read_only = false
 ip = "192.168.1.51"
 root_dir = "./thinsrv_root/colorlight"
 read_only = true
+
+# Optional 9P2000 server with root-jailed file access and mapped endpoints.
+[ninep]
+enabled = false
+bind_addr = "127.0.0.1:5640"
+# root_dir = "./thinsrv_root/local"
+# read_only = false
+# enforce_allowlist = true
+msize = 8192
+
+[[ninep.endpoints]]
+path = "sys/status"
+kind = "builtin"
+handler = "status"
+
+[[ninep.endpoints]]
+path = "ctl/echo"
+kind = "builtin"
+handler = "echo"
+
+# [[ninep.endpoints]]
+# path = "bin/date"
+# kind = "command"
+# command = "date"
+# args = ["-u"]
+# mode = "exec_on_read" # or "stdin_stdout"
+# timeout_ms = 5000

@@ -8,6 +8,7 @@ use thinsrv::core::router::PacketRouter;
 use thinsrv::core::server::{lock_core, spawn_network_thread, NetworkThread, ServerCore};
 use thinsrv::fs::sandbox::ClientFsManager;
 use thinsrv::net::udp::UdpBridge;
+use thinsrv::ninep::{EndpointRegistry, NinePServer};
 use thinsrv::policy::guard::PolicyGuard;
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionStore;
@@ -224,6 +225,7 @@ struct ThinServerApp {
     _choice_groups: HashMap<u16, u32>,
     consoles: HashMap<u16, SerialConsoleWindow>,
     console_open: HashMap<u16, bool>,
+    start_minimized_pending: bool,
 }
 
 impl ThinServerApp {
@@ -256,6 +258,10 @@ impl ThinServerApp {
 
 impl eframe::App for ThinServerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.start_minimized_pending {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            self.start_minimized_pending = false;
+        }
         let mut events_to_send = Vec::new();
         let mut console_rx_updates = Vec::new();
         let mut session_endpoints: HashMap<u16, SocketAddrV4> = HashMap::new();
@@ -409,6 +415,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         advertise_port,
     )));
 
+    let _ninep_server = if cfg.ninep.enabled {
+        let mut registry = EndpointRegistry::new();
+        registry
+            .register_from_config(&cfg.ninep.endpoints)
+            .map_err(|e| format!("9P2000 endpoint init error: {e}"))?;
+        let srv = NinePServer::start(
+            &cfg.ninep,
+            &cfg,
+            Arc::new(registry),
+            Some(Arc::clone(&core)),
+        )
+        .map_err(|e| format!("9P2000 server init error: {e}"))?;
+        eprintln!("9P2000 server listening on {}", srv.local_addr());
+        Some(srv)
+    } else {
+        None
+    };
+
+    let start_minimized = cfg.start_minimized;
     let native_options = eframe::NativeOptions::default();
     eframe::run_native(
         "Universal Thin Server",
@@ -423,6 +448,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _choice_groups: HashMap::new(),
                 consoles: HashMap::new(),
                 console_open: HashMap::new(),
+                start_minimized_pending: start_minimized,
             }))
         }),
     )
