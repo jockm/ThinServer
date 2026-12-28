@@ -132,6 +132,7 @@ pub struct ListTree {
     pub children: HashMap<u32, Vec<u32>>,
     pub selected_row: Option<u32>,
     pub scroll_offset_px: f32,
+    pub pending_events: Vec<ItemEvtMsg>,
 }
 
 impl ListTree {

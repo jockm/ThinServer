@@ -396,6 +396,69 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
     ) {
         let visible = tree.visible_rows();
         let row_height = self.ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+        let mut emit: Vec<thinsrv::ui::items::ItemEvtMsg> = Vec::new();
+        let mut toggle_expand: Option<(u32, bool)> = None;
+
+        // Arrow-key navigation, Enter open, Left/Right collapse/expand.
+        if !disabled && !visible.is_empty() {
+            let cur_pos = tree
+                .selected_row
+                .and_then(|sel| visible.iter().position(|&(rid, _)| rid == sel));
+            self.ui.input(|i| {
+                if i.key_pressed(egui::Key::ArrowDown) {
+                    let next = cur_pos.map_or(0, |p| (p + 1).min(visible.len() - 1));
+                    let rid = visible[next].0;
+                    if tree.selected_row != Some(rid) {
+                        tree.selected_row = Some(rid);
+                        emit.push(thinsrv::ui::items::ItemEvtMsg {
+                            tab_id,
+                            elem_id,
+                            kind: THINS_ITEM_EVT_SELECT,
+                            entry_id: 0,
+                            item: rid,
+                        });
+                    }
+                } else if i.key_pressed(egui::Key::ArrowUp) {
+                    let prev = cur_pos.map_or(0, |p| p.saturating_sub(1));
+                    let rid = visible[prev].0;
+                    if tree.selected_row != Some(rid) {
+                        tree.selected_row = Some(rid);
+                        emit.push(thinsrv::ui::items::ItemEvtMsg {
+                            tab_id,
+                            elem_id,
+                            kind: THINS_ITEM_EVT_SELECT,
+                            entry_id: 0,
+                            item: rid,
+                        });
+                    }
+                } else if let Some(sel) = tree.selected_row {
+                    if i.key_pressed(egui::Key::Enter) {
+                        emit.push(thinsrv::ui::items::ItemEvtMsg {
+                            tab_id,
+                            elem_id,
+                            kind: THINS_ITEM_EVT_OPEN,
+                            entry_id: 0,
+                            item: sel,
+                        });
+                    } else if i.key_pressed(egui::Key::ArrowRight) {
+                        if let Some(row) = tree.rows.get(&sel) {
+                            if (row.flags & THINS_LIST_ROW_HAS_CHILDREN) != 0
+                                && (row.flags & THINS_LIST_ROW_EXPANDED) == 0
+                            {
+                                toggle_expand = Some((sel, true));
+                            }
+                        }
+                    } else if i.key_pressed(egui::Key::ArrowLeft) {
+                        if let Some(row) = tree.rows.get(&sel) {
+                            if (row.flags & THINS_LIST_ROW_EXPANDED) != 0 {
+                                toggle_expand = Some((sel, false));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
         let out = egui::ScrollArea::vertical()
             .id_salt(("list_tree", tab_id, elem_id))
             .max_height(self.ui.available_height().max(160.0))
@@ -403,6 +466,8 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                 for &(row_id, depth) in &visible[range] {
                     if let Some(row) = tree.rows.get(&row_id) {
                         let indent = depth as f32 * 14.0;
+                        let has_kids = (row.flags & THINS_LIST_ROW_HAS_CHILDREN) != 0;
+                        let expanded = (row.flags & THINS_LIST_ROW_EXPANDED) != 0;
                         let icon = match row.icon {
                             1 => "📄",
                             2 => "📁",
@@ -430,17 +495,63 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                             if indent > 0.0 {
                                 ui.add_space(indent);
                             }
+                            if has_kids {
+                                let tri = if expanded { "▾" } else { "▸" };
+                                if ui.add_enabled(!disabled, egui::Button::new(tri).frame(false)).clicked() {
+                                    toggle_expand = Some((row_id, !expanded));
+                                }
+                            } else {
+                                ui.add_space(16.0);
+                            }
                             let resp = ui.add_enabled(
                                 !disabled,
                                 egui::SelectableLabel::new(selected, text),
                             );
                             if resp.clicked() && !disabled {
                                 tree.selected_row = Some(row_id);
+                                emit.push(thinsrv::ui::items::ItemEvtMsg {
+                                    tab_id,
+                                    elem_id,
+                                    kind: THINS_ITEM_EVT_SELECT,
+                                    entry_id: 0,
+                                    item: row_id,
+                                });
+                            }
+                            if resp.double_clicked() && !disabled {
+                                emit.push(thinsrv::ui::items::ItemEvtMsg {
+                                    tab_id,
+                                    elem_id,
+                                    kind: THINS_ITEM_EVT_OPEN,
+                                    entry_id: 0,
+                                    item: row_id,
+                                });
                             }
                         });
                     }
                 }
             });
+
+        if let Some((rid, expand)) = toggle_expand {
+            if let Some(row) = tree.rows.get_mut(&rid) {
+                if expand {
+                    row.flags |= THINS_LIST_ROW_EXPANDED;
+                } else {
+                    row.flags &= !THINS_LIST_ROW_EXPANDED;
+                }
+            }
+            emit.push(thinsrv::ui::items::ItemEvtMsg {
+                tab_id,
+                elem_id,
+                kind: if expand {
+                    THINS_ITEM_EVT_EXPAND
+                } else {
+                    THINS_ITEM_EVT_COLLAPSE
+                },
+                entry_id: 0,
+                item: rid,
+            });
+        }
+        tree.pending_events.extend(emit);
         self.last_rect = Some(out.inner_rect);
     }
 }

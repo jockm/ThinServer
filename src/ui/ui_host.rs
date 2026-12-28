@@ -464,6 +464,9 @@ impl UiHost {
                         ElementKind::List => {
                             let tree = session.lists.get_or_create(active_id, elem.elem_id);
                             backend.draw_list(active_id, elem.elem_id, tree, disabled);
+                            session
+                                .pending_item_events
+                                .extend(tree.pending_events.drain(..));
                         }
                     }
 
