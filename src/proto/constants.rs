@@ -104,8 +104,15 @@ pub const THINS_MSG_CODE_LOAD: u8 = 0x25;
 pub const THINS_MSG_CODE_EDIT: u8 = 0x26;
 pub const THINS_MSG_CODE_ACK: u8 = 0x27;
 pub const THINS_MSG_CODE_CHECK: u8 = 0x28;
+pub const THINS_MSG_CODE_STYLE: u8 = 0x29;
+pub const THINS_MSG_CODE_MARK: u8 = 0x2A;
+pub const THINS_MSG_CODE_VIEW: u8 = 0x2B;
 pub const THINS_MSG_CODE_EVT: u8 = 0x31;
+pub const THINS_MSG_CODE_STATE: u8 = 0x32;
 pub const THINS_MSG_CODE_CHECK_RESP: u8 = 0x35;
+
+pub const THINS_CODE_VIEW_FLAG_FOCUS: u16 = 1 << 0;
+pub const THINS_CODE_STATE_MIN_INTERVAL_MS: u64 = 100; // <= 10 Hz
 
 // Code buffer limits
 pub const THINS_DEFAULT_MAX_CODE_BYTES_PER_ELEM: usize = 1024 * 1024; // 1 MiB

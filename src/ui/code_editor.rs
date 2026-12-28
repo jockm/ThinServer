@@ -74,6 +74,61 @@ pub struct CodeCheckRespMsg {
     pub crc: u32,
 }
 
+/// A single syntax-highlight run inside a line of `CODE_STYLE` (`0x29`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyleRun {
+    pub start: u16,
+    pub len: u16,
+    pub style: u16,
+}
+
+/// Wire payload for `CODE_STYLE` (`0x29`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeStyleMsg {
+    pub tab_id: u16,
+    pub elem_id: u16,
+    pub generation: u16,
+    pub edit_no: u32,
+    pub first_line: u32,
+    pub lines: Vec<Vec<StyleRun>>,
+}
+
+/// Wire payload for `CODE_MARK` (`0x2A`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeMarkMsg {
+    pub tab_id: u16,
+    pub elem_id: u16,
+    pub generation: u16,
+    pub kind: u16,
+    pub edit_no: u32,
+    pub lines: Vec<u32>,
+}
+
+/// Wire payload for `CODE_VIEW` (`0x2B`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeViewMsg {
+    pub tab_id: u16,
+    pub elem_id: u16,
+    pub generation: u16,
+    pub flags: u16,
+    pub edit_no: u32,
+    pub cursor: u32,
+    pub anchor: u32,
+}
+
+/// Wire payload for `CODE_STATE` (`0x32`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeStateMsg {
+    pub tab_id: u16,
+    pub elem_id: u16,
+    pub generation: u16,
+    pub line_count: u16,
+    pub edit_no: u32,
+    pub top_line: u32,
+    pub cursor: u32,
+    pub anchor: u32,
+}
+
 pub fn decode_code_load(payload: &[u8]) -> Result<CodeLoadMsg, u16> {
     let mut c = Cursor::new(payload);
     let tab_id = c.read_u16()?;
@@ -205,6 +260,163 @@ pub fn decode_code_check_resp(payload: &[u8]) -> Result<CodeCheckRespMsg, u16> {
     })
 }
 
+pub fn encode_code_style(msg: &CodeStyleMsg) -> Result<Vec<u8>, u16> {
+    let line_count = u16::try_from(msg.lines.len()).map_err(|_| THINS_ERR_BAD_PACKET)?;
+    let mut w = Writer::new(16 + msg.lines.len() * 14);
+    w.write_u16(msg.tab_id);
+    w.write_u16(msg.elem_id);
+    w.write_u16(msg.generation);
+    w.write_u16(line_count);
+    w.write_u32_words(msg.edit_no);
+    w.write_u32_words(msg.first_line);
+    for runs in &msg.lines {
+        let rc = u16::try_from(runs.len()).map_err(|_| THINS_ERR_BAD_PACKET)?;
+        w.write_u16(rc);
+        for r in runs {
+            w.write_u16(r.start);
+            w.write_u16(r.len);
+            w.write_u16(r.style);
+        }
+    }
+    Ok(w.into_bytes())
+}
+
+pub fn decode_code_style(payload: &[u8]) -> Result<CodeStyleMsg, u16> {
+    let mut c = Cursor::new(payload);
+    let tab_id = c.read_u16()?;
+    let elem_id = c.read_u16()?;
+    let generation = c.read_u16()?;
+    let line_count = c.read_u16()? as usize;
+    let edit_no = c.read_u32_words()?;
+    let first_line = c.read_u32_words()?;
+    let mut lines = Vec::with_capacity(line_count);
+    for _ in 0..line_count {
+        let run_count = c.read_u16()? as usize;
+        let mut runs = Vec::with_capacity(run_count);
+        for _ in 0..run_count {
+            let start = c.read_u16()?;
+            let len = c.read_u16()?;
+            let style = c.read_u16()?;
+            runs.push(StyleRun { start, len, style });
+        }
+        lines.push(runs);
+    }
+    Ok(CodeStyleMsg {
+        tab_id,
+        elem_id,
+        generation,
+        edit_no,
+        first_line,
+        lines,
+    })
+}
+
+pub fn encode_code_mark(msg: &CodeMarkMsg) -> Result<Vec<u8>, u16> {
+    let count = u16::try_from(msg.lines.len()).map_err(|_| THINS_ERR_BAD_PACKET)?;
+    let mut w = Writer::new(16 + msg.lines.len() * 4);
+    w.write_u16(msg.tab_id);
+    w.write_u16(msg.elem_id);
+    w.write_u16(msg.generation);
+    w.write_u16(msg.kind);
+    w.write_u32_words(msg.edit_no);
+    w.write_u16(count);
+    w.write_u16(0);
+    for &line in &msg.lines {
+        w.write_u32_words(line);
+    }
+    Ok(w.into_bytes())
+}
+
+pub fn decode_code_mark(payload: &[u8]) -> Result<CodeMarkMsg, u16> {
+    let mut c = Cursor::new(payload);
+    let tab_id = c.read_u16()?;
+    let elem_id = c.read_u16()?;
+    let generation = c.read_u16()?;
+    let kind = c.read_u16()?;
+    let edit_no = c.read_u32_words()?;
+    let count = c.read_u16()? as usize;
+    let _reserved = c.read_u16()?;
+    let mut lines = Vec::with_capacity(count);
+    for _ in 0..count {
+        lines.push(c.read_u32_words()?);
+    }
+    Ok(CodeMarkMsg {
+        tab_id,
+        elem_id,
+        generation,
+        kind,
+        edit_no,
+        lines,
+    })
+}
+
+pub fn encode_code_view(msg: &CodeViewMsg) -> Vec<u8> {
+    let mut w = Writer::new(20);
+    w.write_u16(msg.tab_id);
+    w.write_u16(msg.elem_id);
+    w.write_u16(msg.generation);
+    w.write_u16(msg.flags);
+    w.write_u32_words(msg.edit_no);
+    w.write_u32_words(msg.cursor);
+    w.write_u32_words(msg.anchor);
+    w.into_bytes()
+}
+
+pub fn decode_code_view(payload: &[u8]) -> Result<CodeViewMsg, u16> {
+    let mut c = Cursor::new(payload);
+    let tab_id = c.read_u16()?;
+    let elem_id = c.read_u16()?;
+    let generation = c.read_u16()?;
+    let flags = c.read_u16()?;
+    let edit_no = c.read_u32_words()?;
+    let cursor = c.read_u32_words()?;
+    let anchor = c.read_u32_words()?;
+    Ok(CodeViewMsg {
+        tab_id,
+        elem_id,
+        generation,
+        flags,
+        edit_no,
+        cursor,
+        anchor,
+    })
+}
+
+pub fn encode_code_state(msg: &CodeStateMsg) -> Vec<u8> {
+    let mut w = Writer::new(24);
+    w.write_u16(msg.tab_id);
+    w.write_u16(msg.elem_id);
+    w.write_u16(msg.generation);
+    w.write_u16(msg.line_count);
+    w.write_u32_words(msg.edit_no);
+    w.write_u32_words(msg.top_line);
+    w.write_u32_words(msg.cursor);
+    w.write_u32_words(msg.anchor);
+    w.into_bytes()
+}
+
+pub fn decode_code_state(payload: &[u8]) -> Result<CodeStateMsg, u16> {
+    let mut c = Cursor::new(payload);
+    let tab_id = c.read_u16()?;
+    let elem_id = c.read_u16()?;
+    let generation = c.read_u16()?;
+    let line_count = c.read_u16()?;
+    let edit_no = c.read_u32_words()?;
+    let top_line = c.read_u32_words()?;
+    let cursor = c.read_u32_words()?;
+    let anchor = c.read_u32_words()?;
+    Ok(CodeStateMsg {
+        tab_id,
+        elem_id,
+        generation,
+        line_count,
+        edit_no,
+        top_line,
+        cursor,
+        anchor,
+    })
+}
+
 /// Server-side code buffer state for a single `(tab_id, elem_id)` element.
 #[derive(Debug, Clone)]
 pub struct CodeBuffer {
@@ -217,6 +429,14 @@ pub struct CodeBuffer {
     pub client_edit_no: u32,
     pub unacked_edits: VecDeque<CodeEditMsg>,
     pub pending_client_edits: BTreeMap<u32, CodeEditMsg>,
+    pub style_lines: Vec<Vec<StyleRun>>,
+    pub line_edited_at: Vec<u32>,
+    pub marks: BTreeMap<u16, Vec<u32>>,
+    pub cursor: u32,
+    pub anchor: u32,
+    pub top_line: u32,
+    pub focus_requested: bool,
+    last_state_sent_ms: Option<u64>,
     load_total: Option<u32>,
     load_buf: Vec<u8>,
     received_ranges: Vec<(u32, u32)>,
@@ -237,6 +457,14 @@ impl CodeBuffer {
             client_edit_no: 0,
             unacked_edits: VecDeque::new(),
             pending_client_edits: BTreeMap::new(),
+            style_lines: Vec::new(),
+            line_edited_at: Vec::new(),
+            marks: BTreeMap::new(),
+            cursor: 0,
+            anchor: 0,
+            top_line: 0,
+            focus_requested: false,
+            last_state_sent_ms: None,
             load_total: None,
             load_buf: Vec::new(),
             received_ranges: Vec::new(),
@@ -300,6 +528,14 @@ impl CodeBuffer {
             self.client_edit_no = 0;
             self.unacked_edits.clear();
             self.pending_client_edits.clear();
+            self.style_lines.clear();
+            self.line_edited_at.clear();
+            self.marks.clear();
+            self.cursor = 0;
+            self.anchor = 0;
+            self.top_line = 0;
+            self.focus_requested = false;
+            self.last_state_sent_ms = None;
             self.grouped_lock_until_ms = None;
         }
 
@@ -356,6 +592,144 @@ impl CodeBuffer {
         Ok(())
     }
 
+    fn shift_lines_after_edit(
+        &mut self,
+        start_line: usize,
+        old_newlines: usize,
+        new_newlines: usize,
+        edit_no: u32,
+    ) {
+        let needed = start_line + old_newlines + 1;
+        if self.style_lines.len() < needed {
+            self.style_lines.resize(needed, Vec::new());
+        }
+        if self.line_edited_at.len() < needed {
+            self.line_edited_at.resize(needed, 0);
+        }
+
+        let delta = new_newlines as isize - old_newlines as isize;
+        if delta > 0 {
+            let add = delta as usize;
+            let insert_at = start_line + 1;
+            self.style_lines
+                .splice(insert_at..insert_at, std::iter::repeat_n(Vec::new(), add));
+            self.line_edited_at
+                .splice(insert_at..insert_at, std::iter::repeat_n(edit_no, add));
+        } else if delta < 0 {
+            let rem = (-delta) as usize;
+            let remove_start = start_line + 1;
+            let remove_end = (remove_start + rem).min(self.style_lines.len());
+            self.style_lines.drain(remove_start..remove_end);
+            let remove_end_at = (remove_start + rem).min(self.line_edited_at.len());
+            self.line_edited_at.drain(remove_start..remove_end_at);
+        }
+
+        // Clear style and record edit_no on the modified line itself.
+        if start_line < self.style_lines.len() {
+            self.style_lines[start_line].clear();
+        }
+        if start_line < self.line_edited_at.len() {
+            self.line_edited_at[start_line] = edit_no;
+        }
+
+        // Shift margin marks below the edited line.
+        if delta != 0 {
+            for lines in self.marks.values_mut() {
+                for line in lines.iter_mut() {
+                    let ln = *line as usize;
+                    if ln > start_line {
+                        let shifted = (ln as isize + delta).max(start_line as isize);
+                        *line = shifted as u32;
+                    }
+                }
+            }
+        }
+    }
+
+    fn count_newlines(bytes: &[u8]) -> usize {
+        bytes.iter().filter(|&&b| b == b'\n').count()
+    }
+
+    fn byte_to_line(&self, byte_off: usize) -> usize {
+        let end = byte_off.min(self.text.len());
+        Self::count_newlines(&self.text.as_bytes()[..end])
+    }
+
+    /// Applies syntax-highlight runs from `CODE_STYLE` (`0x29`).
+    /// Lines whose `line_edited_at[line] > msg.edit_no` are skipped so stale
+    /// style packets never overwrite freshly edited lines.
+    pub fn apply_style(&mut self, msg: &CodeStyleMsg) -> Result<usize, u16> {
+        if msg.generation != self.generation {
+            return Ok(0);
+        }
+        let first = msg.first_line as usize;
+        let needed = first.saturating_add(msg.lines.len());
+        if self.style_lines.len() < needed {
+            self.style_lines.resize(needed, Vec::new());
+        }
+        if self.line_edited_at.len() < needed {
+            self.line_edited_at.resize(needed, 0);
+        }
+        let mut updated = 0usize;
+        for (i, runs) in msg.lines.iter().enumerate() {
+            let line_idx = first + i;
+            if self.line_edited_at[line_idx] > msg.edit_no {
+                continue;
+            }
+            self.style_lines[line_idx] = runs.clone();
+            updated += 1;
+        }
+        Ok(updated)
+    }
+
+    /// Replaces all margin marks of `msg.kind` from `CODE_MARK` (`0x2A`).
+    pub fn apply_mark(&mut self, msg: &CodeMarkMsg) -> Result<(), u16> {
+        if msg.generation != self.generation {
+            return Ok(());
+        }
+        if msg.lines.is_empty() {
+            self.marks.remove(&msg.kind);
+        } else {
+            self.marks.insert(msg.kind, msg.lines.clone());
+        }
+        Ok(())
+    }
+
+    /// Updates cursor/anchor/focus from `CODE_VIEW` (`0x2B`).
+    pub fn apply_view(&mut self, msg: &CodeViewMsg) -> Result<(), u16> {
+        if msg.generation != self.generation {
+            return Ok(());
+        }
+        let max_off = self.text.len() as u32;
+        self.cursor = msg.cursor.min(max_off);
+        self.anchor = msg.anchor.min(max_off);
+        if (msg.flags & THINS_CODE_VIEW_FLAG_FOCUS) != 0 {
+            self.focus_requested = true;
+        }
+        Ok(())
+    }
+
+    /// Builds a `CODE_STATE` (`0x32`) message if at least
+    /// `THINS_CODE_STATE_MIN_INTERVAL_MS` has elapsed since the previous one (≤10 Hz).
+    pub fn take_state_if_due(&mut self, now_ms: u64, visible_line_count: u16) -> Option<CodeStateMsg> {
+        if let Some(last) = self.last_state_sent_ms {
+            if now_ms.saturating_sub(last) < THINS_CODE_STATE_MIN_INTERVAL_MS {
+                return None;
+            }
+        }
+        self.last_state_sent_ms = Some(now_ms);
+        Some(CodeStateMsg {
+            tab_id: self.tab_id,
+            elem_id: self.elem_id,
+            generation: self.generation,
+            line_count: visible_line_count,
+            edit_no: self.server_edit_no,
+            top_line: self.top_line,
+            cursor: self.cursor,
+            anchor: self.anchor,
+        })
+    }
+
     /// Applies a local user edit immediately, splitting large pastes into chunks
     /// with `THINS_FLAG_MORE`. Records every chunk in `unacked_edits` so edits
     /// are never lost or reordered.
@@ -382,8 +756,17 @@ impl CodeBuffer {
             return Err(THINS_ERR_QUOTA_EXCEEDED);
         }
 
+        let start_line = self.byte_to_line(at_usize);
+        let old_newlines = at_usize
+            .checked_add(rem_usize)
+            .and_then(|end| self.text.as_bytes().get(at_usize..end))
+            .map(Self::count_newlines)
+            .unwrap_or(0);
+        let new_newlines = Self::count_newlines(data);
         Self::apply_splice(&mut self.text, at_usize, rem_usize, data)?;
         self.line_starts_dirty = true;
+        let next_edit_no = self.server_edit_no.wrapping_add(1);
+        self.shift_lines_after_edit(start_line, old_newlines, new_newlines, next_edit_no);
 
         let mut emitted = Vec::new();
         if data.len() <= THINS_CODE_MAX_EDIT_DATA_BYTES {
@@ -479,8 +862,18 @@ impl CodeBuffer {
             if new_len > max_elem_bytes {
                 return Err(THINS_ERR_QUOTA_EXCEEDED);
             }
-            Self::apply_splice(&mut self.text, cur.at as usize, cur.removed as usize, &cur.data)?;
+            let at_u = cur.at as usize;
+            let rem_u = cur.removed as usize;
+            let start_line = self.byte_to_line(at_u);
+            let old_nl = at_u
+                .checked_add(rem_u)
+                .and_then(|end| self.text.as_bytes().get(at_u..end))
+                .map(Self::count_newlines)
+                .unwrap_or(0);
+            let new_nl = Self::count_newlines(&cur.data);
+            Self::apply_splice(&mut self.text, at_u, rem_u, &cur.data)?;
             self.line_starts_dirty = true;
+            self.shift_lines_after_edit(start_line, old_nl, new_nl, self.server_edit_no);
             self.client_edit_no = cur.edit_no;
             applied += 1;
 

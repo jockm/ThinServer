@@ -260,30 +260,142 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         let out = scroll.show_rows(self.ui, row_height, line_count, |ui, row_range| {
             let first = row_range.start;
             let count = row_range.end.saturating_sub(first);
-            let lines = buf.visible_lines(first, count);
+            let lines: Vec<String> = buf
+                .visible_lines(first, count)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let stopped = buf.marks.get(&5);
+            let breakpoints = buf.marks.get(&1);
+            let errors = buf.marks.get(&3);
+            let warnings = buf.marks.get(&4);
+            let changed = buf.marks.get(&6);
+            let font = egui::FontId::monospace(13.0);
             for (offset, line_text) in lines.iter().enumerate() {
-                let line_no = first + offset + 1;
-                ui.horizontal(|ui| {
+                let line_idx = first + offset;
+                let line_no = (line_idx + 1) as u32;
+                let is_stopped = stopped.is_some_and(|v| v.contains(&line_no));
+                let has_bp = breakpoints.is_some_and(|v| v.contains(&line_no));
+                let has_err = errors.is_some_and(|v| v.contains(&line_no));
+                let has_warn = warnings.is_some_and(|v| v.contains(&line_no));
+                let has_chg = changed.is_some_and(|v| v.contains(&line_no));
+                let marker = if has_bp {
+                    "●"
+                } else if has_err {
+                    "!"
+                } else if has_warn {
+                    "▲"
+                } else if has_chg {
+                    "│"
+                } else {
+                    " "
+                };
+                let marker_color = if has_bp || has_err {
+                    egui::Color32::from_rgb(220, 80, 80)
+                } else if has_warn {
+                    egui::Color32::from_rgb(230, 180, 60)
+                } else if has_chg {
+                    egui::Color32::from_rgb(80, 170, 230)
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                let base_color = if effective_readonly {
+                    ui.visuals().text_color()
+                } else {
+                    ui.visuals().strong_text_color()
+                };
+                let mut job = egui::text::LayoutJob::default();
+                if let Some(runs) = buf.style_lines.get(line_idx).filter(|r| !r.is_empty()) {
+                    let mut pos = 0usize;
+                    let bytes = line_text.as_bytes();
+                    for r in runs {
+                        let rs = (r.start as usize).min(bytes.len());
+                        let re = rs.saturating_add(r.len as usize).min(bytes.len());
+                        if rs > pos && line_text.is_char_boundary(pos) && line_text.is_char_boundary(rs) {
+                            job.append(
+                                &line_text[pos..rs],
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: font.clone(),
+                                    color: base_color,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        if re > rs && line_text.is_char_boundary(rs) && line_text.is_char_boundary(re) {
+                            job.append(
+                                &line_text[rs..re],
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: font.clone(),
+                                    color: code_style_color(r.style, base_color),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        pos = re;
+                    }
+                    if pos < bytes.len() && line_text.is_char_boundary(pos) {
+                        job.append(
+                            &line_text[pos..],
+                            0.0,
+                            egui::TextFormat {
+                                font_id: font.clone(),
+                                color: base_color,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                } else {
+                    job.append(
+                        line_text.as_str(),
+                        0.0,
+                        egui::TextFormat {
+                            font_id: font.clone(),
+                            color: base_color,
+                            ..Default::default()
+                        },
+                    );
+                }
+
+                let row_resp = ui.horizontal(|ui| {
                     ui.add_sized(
                         [gutter_width, row_height],
                         egui::Label::new(
-                            egui::RichText::new(format!("{line_no:>4}"))
+                            egui::RichText::new(format!("{marker}{line_no:>4}"))
                                 .monospace()
-                                .color(ui.visuals().weak_text_color()),
+                                .color(marker_color),
                         ),
                     );
-                    let text_color = if effective_readonly {
-                        ui.visuals().text_color()
-                    } else {
-                        ui.visuals().strong_text_color()
-                    };
-                    ui.add(egui::Label::new(
-                        egui::RichText::new(*line_text).monospace().color(text_color),
-                    ));
+                    ui.label(job);
                 });
+                if is_stopped {
+                    ui.painter().rect_filled(
+                        row_resp.response.rect,
+                        0.0,
+                        egui::Color32::from_rgba_unmultiplied(240, 200, 60, 48),
+                    );
+                }
             }
         });
         self.last_rect = Some(out.inner_rect);
+    }
+}
+
+fn code_style_color(style: u16, plain: egui::Color32) -> egui::Color32 {
+    match style {
+        1 => egui::Color32::from_rgb(198, 120, 221), // Keyword
+        2 => egui::Color32::from_rgb(229, 192, 123), // Type
+        3 => egui::Color32::from_rgb(209, 154, 102), // Number
+        4 => egui::Color32::from_rgb(152, 195, 121), // String
+        5 => egui::Color32::from_rgb(127, 132, 142), // Comment
+        6 => egui::Color32::from_rgb(97, 175, 239),  // Function
+        7 => egui::Color32::from_rgb(86, 182, 194),  // Constant
+        8 => egui::Color32::from_rgb(171, 178, 191), // Operator
+        9 => egui::Color32::from_rgb(224, 108, 117), // Label/register
+        10 => egui::Color32::from_rgb(198, 160, 246), // Directive
+        11 => egui::Color32::from_rgb(138, 173, 244), // Heading
+        _ => plain,
     }
 }
 

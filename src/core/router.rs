@@ -932,6 +932,57 @@ impl<'a> PacketRouter<'a> {
                 }))
             }
 
+            THINS_MSG_CODE_STYLE => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = crate::ui::code_editor::decode_code_style(payload)?;
+                let buf = sess
+                    .code_buffers
+                    .get_mut(msg.tab_id, msg.elem_id)
+                    .ok_or(THINS_ERR_BAD_ID)?;
+                buf.apply_style(&msg)?;
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_CODE_MARK => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = crate::ui::code_editor::decode_code_mark(payload)?;
+                let buf = sess
+                    .code_buffers
+                    .get_mut(msg.tab_id, msg.elem_id)
+                    .ok_or(THINS_ERR_BAD_ID)?;
+                buf.apply_mark(&msg)?;
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_CODE_VIEW => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = crate::ui::code_editor::decode_code_view(payload)?;
+                let buf = sess
+                    .code_buffers
+                    .get_mut(msg.tab_id, msg.elem_id)
+                    .ok_or(THINS_ERR_BAD_ID)?;
+                buf.apply_view(&msg)?;
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
             THINS_MSG_NET_OPEN => {
                 let _ = self
                     .sessions

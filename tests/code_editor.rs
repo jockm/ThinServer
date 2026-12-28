@@ -11,8 +11,10 @@ use thinsrv::proto::codec::{Header, Writer};
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionStore;
 use thinsrv::ui::code_editor::{
-    crc32_ieee, decode_code_check_resp, decode_code_edit, decode_code_load, encode_code_edit,
-    encode_code_load, CodeBuffer, CodeEditMsg, CodeLoadMsg,
+    crc32_ieee, decode_code_check_resp, decode_code_edit, decode_code_load, decode_code_mark,
+    decode_code_state, decode_code_style, decode_code_view, encode_code_edit, encode_code_load,
+    encode_code_mark, encode_code_state, encode_code_style, encode_code_view, CodeBuffer,
+    CodeEditMsg, CodeLoadMsg, CodeMarkMsg, CodeStateMsg, CodeStyleMsg, CodeViewMsg, StyleRun,
 };
 
 fn unique_temp_dir(tag: &str) -> PathBuf {
@@ -301,4 +303,148 @@ fn test_router_code_load_edit_check_and_cap() {
     assert_eq!(resp.crc, crc32_ieee(b"abc\ndef\n"));
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_style_mark_view_state_sync() {
+    let style_msg = CodeStyleMsg {
+        tab_id: 1,
+        elem_id: 2,
+        generation: 1,
+        edit_no: 5,
+        first_line: 0,
+        lines: vec![
+            vec![StyleRun {
+                start: 0,
+                len: 2,
+                style: 1,
+            }],
+            vec![StyleRun {
+                start: 0,
+                len: 4,
+                style: 6,
+            }],
+        ],
+    };
+    assert_eq!(
+        decode_code_style(&encode_code_style(&style_msg).unwrap()).unwrap(),
+        style_msg
+    );
+
+    let mark_msg = CodeMarkMsg {
+        tab_id: 1,
+        elem_id: 2,
+        generation: 1,
+        kind: 1,
+        edit_no: 0,
+        lines: vec![1, 2],
+    };
+    assert_eq!(
+        decode_code_mark(&encode_code_mark(&mark_msg).unwrap()).unwrap(),
+        mark_msg
+    );
+
+    let view_msg = CodeViewMsg {
+        tab_id: 1,
+        elem_id: 2,
+        generation: 1,
+        flags: THINS_CODE_VIEW_FLAG_FOCUS,
+        edit_no: 0,
+        cursor: 999,
+        anchor: 2,
+    };
+    assert_eq!(decode_code_view(&encode_code_view(&view_msg)).unwrap(), view_msg);
+
+    let state_msg = CodeStateMsg {
+        tab_id: 1,
+        elem_id: 2,
+        generation: 1,
+        line_count: 3,
+        edit_no: 4,
+        top_line: 1,
+        cursor: 2,
+        anchor: 0,
+    };
+    assert_eq!(
+        decode_code_state(&encode_code_state(&state_msg)).unwrap(),
+        state_msg
+    );
+
+    // Load 3 lines: "aa\nbb\ncc"
+    let mut buf = CodeBuffer::new(1, 2);
+    buf.apply_load_chunk(
+        &CodeLoadMsg {
+            tab_id: 1,
+            elem_id: 2,
+            generation: 1,
+            total: 8,
+            offset: 0,
+            data: b"aa\nbb\ncc".to_vec(),
+        },
+        THINS_DEFAULT_MAX_CODE_BYTES_PER_ELEM,
+    )
+    .unwrap();
+
+    // Set initial mark on line 2 (0-indexed) and style on lines 0 and 2.
+    buf.apply_mark(&CodeMarkMsg {
+        tab_id: 1,
+        elem_id: 2,
+        generation: 1,
+        kind: 1,
+        edit_no: 0,
+        lines: vec![2],
+    })
+    .unwrap();
+
+    // User inserts a newline on line 0 (server_edit_no becomes 1):
+    // line 0 is edited at edit_no=1; mark on line 2 shifts to line 3.
+    buf.apply_user_edit(0, 0, b"X\n", 10, THINS_DEFAULT_MAX_CODE_BYTES_PER_ELEM)
+        .unwrap();
+    assert_eq!(buf.marks.get(&1), Some(&vec![3]));
+
+    // Stale CODE_STYLE (edit_no=0) must NOT overwrite line 0 (edited at 1),
+    // but SHOULD apply to unchanged line 2.
+    let updated = buf
+        .apply_style(&CodeStyleMsg {
+            tab_id: 1,
+            elem_id: 2,
+            generation: 1,
+            edit_no: 0,
+            first_line: 0,
+            lines: vec![
+                vec![StyleRun {
+                    start: 0,
+                    len: 1,
+                    style: 1,
+                }],
+                vec![],
+                vec![StyleRun {
+                    start: 0,
+                    len: 2,
+                    style: 4,
+                }],
+            ],
+        })
+        .unwrap();
+    assert_eq!(updated, 1);
+    assert!(buf.style_lines[0].is_empty());
+    assert_eq!(
+        buf.style_lines[2],
+        vec![StyleRun {
+            start: 0,
+            len: 2,
+            style: 4
+        }]
+    );
+
+    // CODE_VIEW clamps cursor to buffer length and sets focus_requested.
+    buf.apply_view(&view_msg).unwrap();
+    assert_eq!(buf.cursor, buf.text.len() as u32);
+    assert_eq!(buf.anchor, 2);
+    assert!(buf.focus_requested);
+
+    // CODE_STATE rate-limited to <= 10 Hz (100 ms interval).
+    assert!(buf.take_state_if_due(100, 10).is_some());
+    assert!(buf.take_state_if_due(150, 10).is_none());
+    assert!(buf.take_state_if_due(200, 10).is_some());
 }
