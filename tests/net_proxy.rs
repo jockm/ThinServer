@@ -338,3 +338,43 @@ fn test_net_proxy_tcp_udp_isolation_and_quota() {
     udp_thread.join().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_net_open_multi_addr_and_error_codes() {
+    let mut proxy = NetProxyManager::new();
+
+    // Unknown host must return THINS_ERR_NOT_FOUND (distinct from connection refused).
+    assert_eq!(
+        proxy.open(
+            1,
+            THINS_NET_PROTO_TCP,
+            "nonexistent.invalid.thinsrv.test",
+            80,
+            0,
+            4
+        ),
+        Err(THINS_ERR_NOT_FOUND)
+    );
+
+    // Grab an unused ephemeral port on 127.0.0.1 and drop the listener so connect is refused.
+    let closed_port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    assert_eq!(
+        proxy.open(1, THINS_NET_PROTO_TCP, "127.0.0.1", closed_port, 0, 4),
+        Err(THINS_ERR_IO_ERROR)
+    );
+
+    // `localhost` must succeed even when it resolves to `::1` before `127.0.0.1`.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accept_thread = thread::spawn(move || {
+        let _ = listener.accept();
+    });
+    let h = proxy
+        .open(1, THINS_NET_PROTO_TCP, "localhost", port, 0, 4)
+        .expect("localhost should connect to 127.0.0.1 listener");
+    proxy.close(1, h).unwrap();
+    accept_thread.join().unwrap();
+}

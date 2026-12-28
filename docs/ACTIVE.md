@@ -7,8 +7,8 @@
 ## Active Step
 - **Resolve ThinServer team questions & begin Phase TS-0**
   - Answer open design questions in `docs/ROADMAP.md` §5 (`THINS_TYPE_CODE` ownership, step split, `egui_dock`/`egui_tiles` vs. `egui 0.29.1`, `.git` blocking default, element ordering / choice grouping).
-  - Completed: **Step 28** (`.git` blocking), **Step 11** (`ERROR` instead of `ACK` on `ACK_REQ` failure), **Step 12** (real host timezone in `TIME_GET`).
-  - Next implementation target: TS-0 fixes — Steps **13–14** (`NET_OPEN` multi-address & error codes, async DNS/connect off network thread).
+  - Completed: **Step 28** (`.git` blocking), **Step 11** (`ERROR` instead of `ACK` on `ACK_REQ` failure), **Step 12** (real host timezone in `TIME_GET`), **Step 13** (`NET_OPEN` multi-address & unknown-host vs. refused).
+  - Next implementation target: TS-0 fix — **Step 14** (async DNS/connect off network thread).
 
 ## Next Phases (Queued)
 - **Phase TS-1:** Window Layout & Element Semantics (`THINS_CAP_UI_LAYOUT` bit 7) — Steps **15–19**.

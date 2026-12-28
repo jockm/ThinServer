@@ -82,6 +82,7 @@ impl NetProxyManager {
             || host.is_empty()
             || host.len() > THINS_MAX_HOST_BYTES
             || host.contains('\0')
+            || (proto != THINS_NET_PROTO_TCP && proto != THINS_NET_PROTO_UDP)
         {
             return Err(THINS_ERR_BAD_PACKET);
         }
@@ -90,31 +91,46 @@ impl NetProxyManager {
             return Err(THINS_ERR_QUOTA_EXCEEDED);
         }
 
-        let addr: SocketAddr = (host, remote_port)
+        let addrs: Vec<SocketAddr> = (host, remote_port)
             .to_socket_addrs()
-            .map_err(|_| THINS_ERR_IO_ERROR)?
-            .next()
-            .ok_or(THINS_ERR_NOT_FOUND)?;
+            .map_err(|_| THINS_ERR_NOT_FOUND)?
+            .collect();
+        if addrs.is_empty() {
+            return Err(THINS_ERR_NOT_FOUND);
+        }
 
         let socket = match proto {
             THINS_NET_PROTO_TCP => {
-                let stream = TcpStream::connect_timeout(&addr, NET_OPEN_CONNECT_TIMEOUT)
-                    .map_err(|_| THINS_ERR_IO_ERROR)?;
-                stream
-                    .set_nonblocking(true)
-                    .map_err(|_| THINS_ERR_IO_ERROR)?;
-                ProxySocket::Tcp(stream)
+                let mut connected = None;
+                for addr in addrs {
+                    if let Ok(stream) = TcpStream::connect_timeout(&addr, NET_OPEN_CONNECT_TIMEOUT)
+                    {
+                        stream
+                            .set_nonblocking(true)
+                            .map_err(|_| THINS_ERR_IO_ERROR)?;
+                        connected = Some(ProxySocket::Tcp(stream));
+                        break;
+                    }
+                }
+                connected.ok_or(THINS_ERR_IO_ERROR)?
             }
             THINS_NET_PROTO_UDP => {
-                let bind_addr = if addr.is_ipv4() {
-                    "0.0.0.0:0"
-                } else {
-                    "[::]:0"
-                };
-                let udp = UdpSocket::bind(bind_addr).map_err(|_| THINS_ERR_IO_ERROR)?;
-                udp.connect(addr).map_err(|_| THINS_ERR_IO_ERROR)?;
-                udp.set_nonblocking(true).map_err(|_| THINS_ERR_IO_ERROR)?;
-                ProxySocket::Udp(udp)
+                let mut connected = None;
+                for addr in addrs {
+                    let bind_addr = if addr.is_ipv4() {
+                        "0.0.0.0:0"
+                    } else {
+                        "[::]:0"
+                    };
+                    if let Ok(udp) = UdpSocket::bind(bind_addr) {
+                        if udp.connect(addr).is_ok() {
+                            udp.set_nonblocking(true).map_err(|_| THINS_ERR_IO_ERROR)?;
+                            connected = Some(ProxySocket::Udp(udp));
+                            break;
+                        }
+                    }
+                }
+                connected.ok_or(THINS_ERR_IO_ERROR)?
             }
             _ => return Err(THINS_ERR_BAD_PACKET),
         };
