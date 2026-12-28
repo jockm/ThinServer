@@ -294,3 +294,49 @@ fn test_multi_stack_render_tab_flags_and_router() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_fill_flag_64_tabs_and_title_limit() {
+    let cfg = ServerConfig::default();
+    assert_eq!(cfg.max_tabs_per_session, 64);
+    assert_eq!(PolicyConfig::default().max_tabs_per_session, 64);
+    assert_eq!(THINS_SESS_FLAG_FILL, 1 << 1);
+    assert_eq!(THINS_MAX_TITLE_BYTES, 64);
+
+    // 64 tabs allowed in one session.
+    let policy = PolicyGuard::new(PolicyConfig::default());
+    let mut session = SessionState::new(
+        1,
+        Ipv4Addr::LOCALHOST,
+        5000,
+        "Tabs64".to_string(),
+        THINS_SESS_FLAG_FILL,
+        1280,
+        800,
+    );
+    for tid in 2..=64u16 {
+        session
+            .upsert_tab(
+                &policy,
+                tid,
+                format!("T{tid}"),
+                0,
+                TabLayoutMode::Auto,
+                0,
+            )
+            .unwrap();
+    }
+    assert_eq!(session.tabs.len(), 64);
+    // 65th tab rejected.
+    assert_eq!(
+        session.upsert_tab(
+            &policy,
+            65,
+            "Overflow".to_string(),
+            0,
+            TabLayoutMode::Auto,
+            0
+        ),
+        Err(THINS_ERR_QUOTA_EXCEEDED)
+    );
+}

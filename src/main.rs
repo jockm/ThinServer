@@ -503,13 +503,36 @@ impl eframe::App for ThinServerApp {
 
                 for &sid in &session_ids {
                     let is_console_open = self.console_open.entry(sid).or_insert(false);
+                    let console_attached = core
+                        .consoles
+                        .get(&sid)
+                        .is_some_and(|c| c.attached);
                     if let Some(sess) = core.sessions.sessions.get_mut(&sid) {
                         let title = sess.window.title.clone();
                         let active_tab = sess.active_tab_id.unwrap_or(0);
-                        let mut is_open = true;
-                        egui::Window::new(format!("{title} (Session {sid})"))
-                            .open(&mut is_open)
-                            .show(ui.ctx(), |wui| {
+                        let is_fill = (sess.window.flags & THINS_SESS_FLAG_FILL) != 0;
+                        let w_hint = sess.window.width_hint;
+                        let h_hint = sess.window.height_hint;
+
+                        if is_fill {
+                            if console_attached {
+                                ui.horizontal(|top_ui| {
+                                    if top_ui.button("80x25 Console").clicked() {
+                                        *is_console_open = !*is_console_open;
+                                    }
+                                });
+                                ui.separator();
+                            }
+                            let mut adapter = EguiBackendAdapter::new(ui);
+                            UiHost::render_session(&mut adapter, sess);
+                        } else {
+                            let mut is_open = true;
+                            let mut win = egui::Window::new(format!("{title} (Session {sid})"))
+                                .open(&mut is_open);
+                            if w_hint > 0 && h_hint > 0 {
+                                win = win.default_size([w_hint as f32, h_hint as f32]);
+                            }
+                            win.show(ui.ctx(), |wui| {
                                 wui.horizontal(|top_ui| {
                                     if top_ui.button("80x25 Console").clicked() {
                                         *is_console_open = !*is_console_open;
@@ -519,15 +542,16 @@ impl eframe::App for ThinServerApp {
                                 let mut adapter = EguiBackendAdapter::new(wui);
                                 UiHost::render_session(&mut adapter, sess);
                             });
-                        if !is_open {
-                            sess.push_event(UiEvent {
-                                session_id: sid,
-                                tab_id: active_tab,
-                                elem_id: 0,
-                                evt_type: THINS_EVT_WINDOW_CLOSE,
-                                val: 0,
-                                text: String::new(),
-                            });
+                            if !is_open {
+                                sess.push_event(UiEvent {
+                                    session_id: sid,
+                                    tab_id: active_tab,
+                                    elem_id: 0,
+                                    evt_type: THINS_EVT_WINDOW_CLOSE,
+                                    val: 0,
+                                    text: String::new(),
+                                });
+                            }
                         }
                         while let Some(evt) = sess.pop_event() {
                             events_to_send.push((sess.owner_ip, sess.reply_port, evt));

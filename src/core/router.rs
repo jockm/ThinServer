@@ -297,7 +297,7 @@ impl<'a> PacketRouter<'a> {
                 let width_hint = c.read_u16()?;
                 let height_hint = c.read_u16()?;
                 let title_len = c.read_u16()? as usize;
-                if title_len > THINS_MAX_TEXT_BYTES {
+                if title_len > THINS_MAX_TITLE_BYTES {
                     return Err(THINS_ERR_BAD_PACKET);
                 }
                 let raw_title = c.read_padded_bytes(title_len)?;
@@ -373,7 +373,7 @@ impl<'a> PacketRouter<'a> {
                 let layout_mode = TabLayoutMode::from_u16(c.read_u16()?);
                 let layout_arg0 = c.read_u16()?;
                 let title_len = c.read_u16()? as usize;
-                if title_len > THINS_MAX_TEXT_BYTES {
+                if title_len > THINS_MAX_TITLE_BYTES {
                     return Err(THINS_ERR_BAD_PACKET);
                 }
                 let raw_title = c.read_padded_bytes(title_len)?;

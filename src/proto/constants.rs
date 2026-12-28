@@ -170,6 +170,7 @@ pub const THINS_LAYOUT_ROWS: u16 = 2;
 
 // Session & tab flags
 pub const THINS_SESS_FLAG_ALLOW_TAKEOVER: u16 = 1 << 0;
+pub const THINS_SESS_FLAG_FILL: u16 = 1 << 1;
 pub const THINS_TAB_FLAG_SELECT_NOW: u16 = 1 << 0;
 pub const THINS_TAB_FLAG_CLEAR_EXISTING: u16 = 1 << 1;
 

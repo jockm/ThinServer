@@ -26,7 +26,7 @@ impl Default for PolicyConfig {
             allowed_ips: HashSet::new(),
             enforce_allowlist: true,
             max_sessions: 32,
-            max_tabs_per_session: 16,
+            max_tabs_per_session: 64,
             max_elems_per_tab: 128,
             max_open_files_per_session: 16,
             max_open_sockets_per_session: 16,
