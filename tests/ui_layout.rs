@@ -25,6 +25,9 @@ struct RecordingBackend {
     labels: Vec<String>,
     ops: Vec<String>,
     click_choice_id: Option<u16>,
+    log_heights: Vec<u16>,
+    styles: Vec<(bool, bool)>,
+    force_edit: bool,
 }
 
 impl UiBackend for RecordingBackend {
@@ -46,8 +49,12 @@ impl UiBackend for RecordingBackend {
     fn draw_button(&mut self, _eid: u16, _text: &str, _disabled: bool) -> bool {
         false
     }
-    fn draw_toggle(&mut self, _eid: u16, _text: &str, _active: bool, _disabled: bool) -> Option<bool> {
-        None
+    fn draw_toggle(&mut self, _eid: u16, _text: &str, active: bool, _disabled: bool) -> Option<bool> {
+        if self.force_edit {
+            Some(!active)
+        } else {
+            None
+        }
     }
     fn draw_choice(
         &mut self,
@@ -77,13 +84,20 @@ impl UiBackend for RecordingBackend {
     fn draw_input(
         &mut self,
         _eid: u16,
-        _text: &mut String,
+        text: &mut String,
         _max_len: u16,
         _disabled: bool,
     ) -> (bool, bool) {
-        (false, false)
+        if self.force_edit {
+            text.push('!');
+            (true, true)
+        } else {
+            (false, false)
+        }
     }
-    fn draw_log(&mut self, _eid: u16, _text: &str, _max_h: u16, _min_h: u16) {}
+    fn draw_log(&mut self, _eid: u16, _text: &str, max_h: u16, _min_h: u16) {
+        self.log_heights.push(max_h);
+    }
     fn draw_divider(&mut self) {}
     fn draw_group_begin(&mut self, title: &str, cols: u16) {
         self.ops.push(format!("group_begin({title},{cols})"));
@@ -92,6 +106,11 @@ impl UiBackend for RecordingBackend {
         self.ops.push("group_end".to_string());
     }
     fn apply_accessibility(&mut self, _tooltip: &str, _alt_text: &str) {}
+    fn set_element_style(&mut self, readonly: bool, highlight: bool) {
+        if readonly || highlight {
+            self.styles.push((readonly, highlight));
+        }
+    }
 }
 
 #[test]
@@ -388,5 +407,97 @@ fn test_contiguous_choice_selection() {
     assert_ne!(
         thinsrv::core::router::advertised_capabilities() & THINS_CAP_UI_LAYOUT,
         0
+    );
+}
+
+#[test]
+fn test_readonly_highlight_and_log_height() {
+    let policy = PolicyGuard::new(PolicyConfig::default());
+    let mut session = SessionState::new(
+        1,
+        Ipv4Addr::LOCALHOST,
+        5000,
+        "FlagsTest".to_string(),
+        640,
+        480,
+        0,
+    );
+    session
+        .upsert_tab(&policy, 1, "Main".to_string(), 0, TabLayoutMode::Auto, 0)
+        .unwrap();
+
+    session
+        .set_display_list(
+            &policy,
+            1,
+            TabLayoutMode::Auto,
+            0,
+            vec![
+                ElementRecord {
+                    elem_id: 1,
+                    elem_type: THINS_TYPE_INPUT,
+                    elem_flags: THINS_ELEM_FLAG_READONLY,
+                    layout_hint: THINS_HINT_AUTO,
+                    val: 0,
+                    aux0: 0,
+                    aux1: 0,
+                    text: "locked".to_string(),
+                },
+                ElementRecord {
+                    elem_id: 2,
+                    elem_type: THINS_TYPE_TOGGLE,
+                    elem_flags: THINS_ELEM_FLAG_READONLY | THINS_ELEM_FLAG_HIGHLIGHT,
+                    layout_hint: THINS_HINT_AUTO,
+                    val: 1,
+                    aux0: 0,
+                    aux1: 0,
+                    text: "flag".to_string(),
+                },
+                ElementRecord {
+                    elem_id: 3,
+                    elem_type: THINS_TYPE_LOG,
+                    elem_flags: 0,
+                    layout_hint: THINS_HINT_AUTO,
+                    val: 0,
+                    aux0: 0,
+                    aux1: 0,
+                    text: "log0".to_string(),
+                },
+                ElementRecord {
+                    elem_id: 4,
+                    elem_type: THINS_TYPE_LOG,
+                    elem_flags: 0,
+                    layout_hint: THINS_HINT_AUTO,
+                    val: 0,
+                    aux0: 0,
+                    aux1: 2048,
+                    text: "log2048".to_string(),
+                },
+            ],
+        )
+        .unwrap();
+
+    let mut b = RecordingBackend {
+        force_edit: true,
+        ..Default::default()
+    };
+    UiHost::render_session(&mut b, &mut session);
+
+    // READONLY elements must not mutate or emit events.
+    let tab = session.tabs.get(&1).unwrap();
+    assert_eq!(tab.elements[&1].text, "locked");
+    assert_eq!(tab.elements[&2].val, 1);
+    assert!(session.pop_event().is_none());
+
+    // Style flags forwarded to backend.
+    assert_eq!(b.styles, vec![(true, false), (true, true)]);
+
+    // Log height is decoupled from aux1 byte cap.
+    assert_eq!(
+        b.log_heights,
+        vec![
+            thinsrv::ui::ui_host::THINS_DEFAULT_LOG_HEIGHT_PX,
+            thinsrv::ui::ui_host::THINS_DEFAULT_LOG_HEIGHT_PX
+        ]
     );
 }

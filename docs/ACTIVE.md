@@ -1,12 +1,12 @@
 # Active Work
 
 **Active Roadmap:** `docs/ROADMAP.md` (ThinServer Window Layout & ParticleBuilder IDE — Steps 11–29)
-**Current Phase:** Phase TS-1 — Window Layout & Element Semantics (`THINS_CAP_UI_LAYOUT` bit 7)
+**Current Phase:** Phase TS-2 — Code Editor Element (`THINS_CAP_CODE` bit 8)
 **Source Proposals:** Particle `Documentation/Proposals/InProgress/{ThinServerWindowLayout.md,ThinServerForParticleBuilder.md}`
 
 ## Active Step
-- **Phase TS-0 complete (Steps 28, 11–14 done & pushed).**
-- **Phase TS-1 in progress:** Steps **15–18** done (`THINS_CAP_UI_LAYOUT` bit 7 advertised); next up Step **19** (`READONLY`/`HIGHLIGHT` & log height).
+- **Phase TS-0 (Steps 28, 11–14) & Phase TS-1 (Steps 15–19) complete, tested, and pushed.**
+- **Next:** Resolve open design questions in `docs/ROADMAP.md` §5 (`THINS_TYPE_CODE` ownership, step split, `egui_dock`/`egui_tiles` vs. `egui 0.29.1`, reserved message types) and begin **Phase TS-2** (Step **20**: `THINS_TYPE_CODE` core sync/edit/check).
 
 ## Next Phases (Queued)
 - **Phase TS-1:** Window Layout & Element Semantics (`THINS_CAP_UI_LAYOUT` bit 7) — Steps **15–19**.

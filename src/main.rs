@@ -20,6 +20,8 @@ struct EguiBackendAdapter<'a> {
     ui: &'a mut egui::Ui,
     active_hint: LayoutHint,
     last_rect: Option<egui::Rect>,
+    readonly: bool,
+    highlight: bool,
 }
 
 impl<'a> EguiBackendAdapter<'a> {
@@ -28,6 +30,17 @@ impl<'a> EguiBackendAdapter<'a> {
             ui,
             active_hint: LayoutHint::Auto,
             last_rect: None,
+            readonly: false,
+            highlight: false,
+        }
+    }
+
+    fn styled_text(&self, text: &str) -> egui::RichText {
+        let rt = egui::RichText::new(text);
+        if self.highlight {
+            rt.strong().color(self.ui.visuals().hyperlink_color)
+        } else {
+            rt
         }
     }
 }
@@ -65,12 +78,16 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
     }
 
     fn draw_label(&mut self, text: &str, disabled: bool) {
-        let resp = self.ui.add_enabled(!disabled, egui::Label::new(text));
+        let resp = self
+            .ui
+            .add_enabled(!disabled, egui::Label::new(self.styled_text(text)));
         self.last_rect = Some(resp.rect);
     }
 
     fn draw_button(&mut self, _elem_id: u16, text: &str, disabled: bool) -> bool {
-        let resp = self.ui.add_enabled(!disabled, egui::Button::new(text));
+        let resp = self
+            .ui
+            .add_enabled(!disabled, egui::Button::new(self.styled_text(text)));
         self.last_rect = Some(resp.rect);
         resp.clicked()
     }
@@ -83,9 +100,10 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         disabled: bool,
     ) -> Option<bool> {
         let mut val = active;
-        let resp = self
-            .ui
-            .add_enabled(!disabled, egui::Checkbox::new(&mut val, text));
+        let resp = self.ui.add_enabled(
+            !disabled,
+            egui::Checkbox::new(&mut val, self.styled_text(text)),
+        );
         self.last_rect = Some(resp.rect);
         if resp.changed() {
             Some(val)
@@ -101,9 +119,10 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         selected: bool,
         disabled: bool,
     ) -> Option<bool> {
-        let resp = self
-            .ui
-            .add_enabled(!disabled, egui::RadioButton::new(selected, text));
+        let resp = self.ui.add_enabled(
+            !disabled,
+            egui::RadioButton::new(selected, self.styled_text(text)),
+        );
         self.last_rect = Some(resp.rect);
         if resp.clicked() {
             Some(true)
@@ -149,9 +168,8 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         max_len: u16,
         disabled: bool,
     ) -> (bool, bool) {
-        let resp = self
-            .ui
-            .add_enabled(!disabled, egui::TextEdit::singleline(text));
+        let edit = egui::TextEdit::singleline(text).interactive(!self.readonly);
+        let resp = self.ui.add_enabled(!disabled, edit);
         self.last_rect = Some(resp.rect);
         if text.len() > max_len as usize {
             text.truncate(max_len as usize);
@@ -215,6 +233,11 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                 .interact(rect, self.ui.next_auto_id(), egui::Sense::hover());
             let _ = resp.on_hover_text(hover);
         }
+    }
+
+    fn set_element_style(&mut self, readonly: bool, highlight: bool) {
+        self.readonly = readonly;
+        self.highlight = highlight;
     }
 }
 

@@ -49,7 +49,12 @@ pub trait UiBackend {
     fn draw_group_begin(&mut self, title: &str, cols_or_arg: u16);
     fn draw_group_end(&mut self);
     fn apply_accessibility(&mut self, tooltip: &str, alt_text: &str);
+    fn set_element_style(&mut self, _readonly: bool, _highlight: bool) {}
 }
+
+/// Default visible pixel height for `THINS_TYPE_LOG` elements.
+/// `elem.aux1` specifies max retained bytes, not pixel height.
+pub const THINS_DEFAULT_LOG_HEIGHT_PX: u16 = 220;
 
 pub struct UiHost;
 
@@ -240,6 +245,10 @@ impl UiHost {
                     let idx = start + rel_idx;
                     let elem = &mut elems[idx];
                     let disabled = elem.is_disabled();
+                    let readonly = elem.is_readonly();
+                    let highlight = elem.is_highlight();
+                    let can_mutate = !disabled && !readonly;
+                    backend.set_element_style(readonly, highlight);
 
                     match elem.kind {
                         ElementKind::None | ElementKind::Group => {}
@@ -273,7 +282,7 @@ impl UiHost {
                             if let Some(next_val) =
                                 backend.draw_toggle(elem.elem_id, &elem.text, cur, disabled)
                             {
-                                if !disabled {
+                                if can_mutate {
                                     let v = if next_val { 1u32 } else { 0u32 };
                                     elem.val = v;
                                     emitted.push(UiEvent {
@@ -292,7 +301,7 @@ impl UiHost {
                             if let Some(true) =
                                 backend.draw_choice(elem.elem_id, &elem.text, selected, disabled)
                             {
-                                if !disabled {
+                                if can_mutate {
                                     let choice_idx = elem.aux1 as u32;
                                     choice_updates.push((idx, choice_idx));
                                     emitted.push(UiEvent {
@@ -323,7 +332,7 @@ impl UiHost {
                                 max_v,
                                 disabled,
                             ) {
-                                if !disabled && next_v != cur_v {
+                                if can_mutate && next_v != cur_v {
                                     elem.val = next_v as u32;
                                     emitted.push(UiEvent {
                                         session_id: sid,
@@ -342,9 +351,17 @@ impl UiHost {
                             } else {
                                 elem.aux1
                             };
+                            let prev_text = if readonly {
+                                Some(elem.text.clone())
+                            } else {
+                                None
+                            };
                             let (changed, submitted) =
                                 backend.draw_input(elem.elem_id, &mut elem.text, max_len, disabled);
-                            if !disabled {
+                            if let Some(orig) = prev_text {
+                                elem.text = orig;
+                            }
+                            if can_mutate {
                                 if changed {
                                     emitted.push(UiEvent {
                                         session_id: sid,
@@ -369,8 +386,12 @@ impl UiHost {
                         }
                         ElementKind::Log => {
                             let min_h = (elem.val & 0xFFFF) as u16;
-                            let max_h = if elem.aux1 == 0 { 220 } else { elem.aux1 };
-                            backend.draw_log(elem.elem_id, &elem.text, max_h, min_h);
+                            backend.draw_log(
+                                elem.elem_id,
+                                &elem.text,
+                                THINS_DEFAULT_LOG_HEIGHT_PX,
+                                min_h,
+                            );
                         }
                         ElementKind::Divider => {
                             backend.draw_divider();
@@ -380,6 +401,7 @@ impl UiHost {
                     if !elem.tooltip.is_empty() || !elem.alt_text.is_empty() {
                         backend.apply_accessibility(&elem.tooltip, &elem.alt_text);
                     }
+                    backend.set_element_style(false, false);
                 }
                 backend.end_layout_row();
             }

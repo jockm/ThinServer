@@ -130,6 +130,14 @@ impl UiElement {
     pub fn is_disabled(&self) -> bool {
         (self.flags & THINS_ELEM_FLAG_DISABLED) != 0
     }
+
+    pub fn is_readonly(&self) -> bool {
+        (self.flags & THINS_ELEM_FLAG_READONLY) != 0
+    }
+
+    pub fn is_highlight(&self) -> bool {
+        (self.flags & THINS_ELEM_FLAG_HIGHLIGHT) != 0
+    }
 }
 
 #[derive(Debug, Clone)]
