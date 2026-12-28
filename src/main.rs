@@ -257,6 +257,81 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         let gutter_width = ((line_count.max(1).ilog10() + 1) as f32 * 8.0 + 14.0).max(40.0);
         let avail_h = self.ui.available_height().max(180.0);
         let effective_readonly = disabled || readonly || !buf.loaded;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+
+        // Basic interactive editing when focused and editable (no local undo stack).
+        if !effective_readonly {
+            let max_elem = THINS_DEFAULT_MAX_CODE_BYTES_PER_ELEM;
+            let events = self.ui.input(|i| i.events.clone());
+            for ev in events {
+                match ev {
+                    egui::Event::Text(t) => {
+                        let cur = (buf.cursor as usize).min(buf.text.len());
+                        if let Ok(emitted) =
+                            buf.apply_user_edit(cur as u32, 0, t.as_bytes(), now_ms, max_elem)
+                        {
+                            buf.cursor = (cur + t.len()) as u32;
+                            buf.anchor = buf.cursor;
+                            buf.pending_code_events.extend(emitted);
+                        }
+                    }
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed: true,
+                        ..
+                    } => {
+                        let cur = (buf.cursor as usize).min(buf.text.len());
+                        if let Ok(emitted) =
+                            buf.apply_user_edit(cur as u32, 0, b"\n", now_ms, max_elem)
+                        {
+                            buf.cursor = (cur + 1) as u32;
+                            buf.anchor = buf.cursor;
+                            buf.pending_code_events.extend(emitted);
+                        }
+                    }
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        pressed: true,
+                        ..
+                    } => {
+                        let cur = (buf.cursor as usize).min(buf.text.len());
+                        if let Ok(emitted) =
+                            buf.apply_user_edit(cur as u32, 0, b"\t", now_ms, max_elem)
+                        {
+                            buf.cursor = (cur + 1) as u32;
+                            buf.anchor = buf.cursor;
+                            buf.pending_code_events.extend(emitted);
+                        }
+                    }
+                    egui::Event::Key {
+                        key: egui::Key::Backspace,
+                        pressed: true,
+                        ..
+                    } if buf.cursor > 0 => {
+                        let cur = (buf.cursor as usize).min(buf.text.len());
+                        let mut prev = cur.saturating_sub(1);
+                        while prev > 0 && !buf.text.is_char_boundary(prev) {
+                            prev -= 1;
+                        }
+                        if let Ok(emitted) = buf.apply_user_edit(
+                            prev as u32,
+                            (cur - prev) as u32,
+                            b"",
+                            now_ms,
+                            max_elem,
+                        ) {
+                            buf.cursor = prev as u32;
+                            buf.anchor = buf.cursor;
+                            buf.pending_code_events.extend(emitted);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
 
         let scroll = egui::ScrollArea::both()
             .id_salt(("code_editor", buf.tab_id, buf.elem_id))
@@ -265,6 +340,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
 
         let out = scroll.show_rows(self.ui, row_height, line_count, |ui, row_range| {
             let first = row_range.start;
+            buf.top_line = first as u32;
             let count = row_range.end.saturating_sub(first);
             let lines: Vec<String> = buf
                 .visible_lines(first, count)
@@ -365,14 +441,18 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                 }
 
                 let row_resp = ui.horizontal(|ui| {
-                    ui.add_sized(
+                    let g_resp = ui.add_sized(
                         [gutter_width, row_height],
                         egui::Label::new(
                             egui::RichText::new(format!("{marker}{line_no:>4}"))
                                 .monospace()
                                 .color(marker_color),
-                        ),
+                        )
+                        .sense(egui::Sense::click()),
                     );
+                    if g_resp.clicked() {
+                        buf.pending_margin_clicks.push(line_no);
+                    }
                     ui.label(job);
                 });
                 if is_stopped {

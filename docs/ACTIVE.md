@@ -1,15 +1,16 @@
 # Active Work
 
 **Active Roadmap:** `docs/ROADMAP.md` (ThinServer Window Layout & ParticleBuilder IDE — Steps 11–29)
-**Current Phase:** Phase TS-6 — Live Server & Interactive UI Wiring (Steps 30–34)
+**Current Phase:** Complete — All Roadmap Steps (11–34) Done (`thinsrv` v0.2.0)
 **Source Proposals:** Particle `Documentation/Proposals/InProgress/{ThinServerWindowLayout.md,ThinServerForParticleBuilder.md}`
 
 ## Active Step
-- **Phases TS-0 through TS-5 (Steps 11–29) complete (`thinsrv v0.2.0`, 55/55 tests passing).**
-- **Phase TS-6 queued/in progress:**
-  - **Step 30:** Wire `GitJobManager` into `ServerCore` / `main.rs` and remove unused `src/ui/egui_backend.rs`.
-  - **Step 31:** Wire `KEYS_SET` shortcut matching (`THINS_EVT_KEY`) and `MENU_SET` / built-in tab context menus (`ITEM_EVT` kind 1).
-  - **Step 32:** Wire `draw_list` `ITEM_EVT` (kinds 2–5) and arrow-key navigation.
-  - **Step 33:** Recursive `egui_dock::DockState` split reconstruction and outbound `LAYOUT_EVT` (`0x33`).
-  - **Step 34:** Interactive `draw_code` editing, outbound `CODE_EVT` (`0x31`), ≤10 Hz `CODE_STATE` (`0x32`), and margin-click `ITEM_EVT` (kind 6).
+- **All phases TS-0 through TS-6 (Steps 11–34) complete, tested (55/55 passing), committed, and pushed:**
+  - **TS-0:** Steps 28, 11–14
+  - **TS-1:** Steps 15–19 (`THINS_CAP_UI_LAYOUT` bit 7)
+  - **TS-2:** Steps 20–21 (`THINS_CAP_CODE` bit 8)
+  - **TS-3:** Steps 22, 27, 23 (`THINS_CAP_DOCK` bit 9, `egui_dock` 0.14)
+  - **TS-4:** Steps 25, 24, 26 (`THINS_CAP_ITEMS` bit 10)
+  - **TS-5:** Step 29 (`THINS_CAP_GIT` bit 11, opt-in per client)
+  - **TS-6:** Steps 30–34 (live `GitJobManager`, `KEYS_SET`/`MENU_SET`, `draw_list` `ITEM_EVT`, recursive `egui_dock` + `LAYOUT_EVT`, interactive `draw_code` + `CODE_EVT`/`CODE_STATE`/margin clicks)
 - **Decisions locked in:** `THINS_TYPE_CODE` approved, `egui_dock` chosen for docking, no reserved message-type conflicts.

@@ -460,6 +460,29 @@ impl UiHost {
                         ElementKind::Code => {
                             let buf = session.code_buffers.get_or_create(active_id, elem.elem_id);
                             backend.draw_code(buf, disabled, readonly);
+                            session
+                                .pending_code_events
+                                .extend(buf.pending_code_events.drain(..));
+                            for line_no in buf.pending_margin_clicks.drain(..) {
+                                session
+                                    .pending_item_events
+                                    .push_back(crate::ui::items::ItemEvtMsg {
+                                        tab_id: active_id,
+                                        elem_id: elem.elem_id,
+                                        kind: THINS_ITEM_EVT_MARGIN_CLICK,
+                                        entry_id: 0,
+                                        item: line_no,
+                                    });
+                            }
+                            if let Some(st) = buf.take_state_if_due(
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_millis() as u64,
+                                0,
+                            ) {
+                                session.pending_code_states.push_back(st);
+                            }
                         }
                         ElementKind::List => {
                             let tree = session.lists.get_or_create(active_id, elem.elem_id);
