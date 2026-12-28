@@ -462,6 +462,70 @@ fn code_style_color(style: u16, plain: egui::Color32) -> egui::Color32 {
     }
 }
 
+struct ThinDockViewer<'a> {
+    session: &'a mut thinsrv::state::session::SessionState,
+}
+
+impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
+    type Tab = u16;
+
+    fn title(&mut self, tab_id: &mut Self::Tab) -> egui::WidgetText {
+        match self.session.tabs.get(tab_id) {
+            Some(tab) if tab.is_modified() => format!("{} *", tab.title).into(),
+            Some(tab) => tab.title.clone().into(),
+            None => format!("Tab {}", *tab_id).into(),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab_id: &mut Self::Tab) {
+        let sid = self.session.session_id;
+        let mut adapter = EguiBackendAdapter::new(ui);
+        UiHost::render_tab(&mut adapter, self.session, sid, *tab_id);
+    }
+
+    fn closeable(&mut self, tab_id: &mut Self::Tab) -> bool {
+        self.session
+            .tabs
+            .get(tab_id)
+            .is_some_and(|t| t.is_closable())
+    }
+
+    fn on_close(&mut self, tab_id: &mut Self::Tab) -> bool {
+        self.session.push_event(UiEvent {
+            session_id: self.session.session_id,
+            tab_id: *tab_id,
+            elem_id: 0,
+            evt_type: THINS_EVT_TAB_CLOSE,
+            val: *tab_id as u32,
+            text: String::new(),
+        });
+        // Never close locally; wait for client to delete/close tab.
+        false
+    }
+}
+
+fn build_dock_state(
+    layout: &thinsrv::ui::dock::DockLayout,
+    tab_ids: &[u16],
+    focused: Option<u16>,
+) -> egui_dock::DockState<u16> {
+    let resolved = layout.resolve(tab_ids, focused);
+    let mut all_tabs = Vec::new();
+    for node in &resolved.nodes {
+        if let thinsrv::ui::dock::DockNode::Stack { tab_ids, .. } = node {
+            for &tid in tab_ids {
+                if !all_tabs.contains(&tid) {
+                    all_tabs.push(tid);
+                }
+            }
+        }
+    }
+    if all_tabs.is_empty() {
+        all_tabs = tab_ids.to_vec();
+    }
+    egui_dock::DockState::new(all_tabs)
+}
+
 struct ThinServerApp {
     core: Arc<Mutex<ServerCore>>,
     // Stops and joins the network thread when the window closes.
@@ -469,6 +533,7 @@ struct ThinServerApp {
     _choice_groups: HashMap<u16, u32>,
     consoles: HashMap<u16, SerialConsoleWindow>,
     console_open: HashMap<u16, bool>,
+    dock_states: HashMap<u16, (u16, egui_dock::DockState<u16>)>,
     start_minimized_pending: bool,
 }
 
@@ -580,8 +645,30 @@ impl eframe::App for ThinServerApp {
                                 });
                                 ui.separator();
                             }
-                            let mut adapter = EguiBackendAdapter::new(ui);
-                            UiHost::render_session(&mut adapter, sess);
+                            if let Some(layout) = sess.dock_layout.clone() {
+                                let tab_ids: Vec<u16> = sess.tabs.keys().copied().collect();
+                                let entry = self
+                                    .dock_states
+                                    .entry(sid)
+                                    .or_insert_with(|| {
+                                        (
+                                            layout.layout_no,
+                                            build_dock_state(&layout, &tab_ids, sess.active_tab_id),
+                                        )
+                                    });
+                                if entry.0 != layout.layout_no {
+                                    *entry = (
+                                        layout.layout_no,
+                                        build_dock_state(&layout, &tab_ids, sess.active_tab_id),
+                                    );
+                                }
+                                let mut viewer = ThinDockViewer { session: sess };
+                                egui_dock::DockArea::new(&mut entry.1)
+                                    .show_inside(ui, &mut viewer);
+                            } else {
+                                let mut adapter = EguiBackendAdapter::new(ui);
+                                UiHost::render_session(&mut adapter, sess);
+                            }
                         } else {
                             let mut is_open = true;
                             let mut win = egui::Window::new(format!("{title} (Session {sid})"))
@@ -627,6 +714,7 @@ impl eframe::App for ThinServerApp {
         let active_set: HashSet<u16> = session_ids.iter().copied().collect();
         self.consoles.retain(|sid, _| active_set.contains(sid));
         self.console_open.retain(|sid, _| active_set.contains(sid));
+        self.dock_states.retain(|sid, _| active_set.contains(sid));
 
         let mut outbound_console_tx: Vec<(u16, SocketAddrV4, Vec<u8>)> = Vec::new();
         for sid in session_ids {
@@ -716,6 +804,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _choice_groups: HashMap::new(),
                 consoles: HashMap::new(),
                 console_open: HashMap::new(),
+                dock_states: HashMap::new(),
                 start_minimized_pending: start_minimized,
             }))
         }),

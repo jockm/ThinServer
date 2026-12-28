@@ -33,6 +33,16 @@ impl DockNode {
     }
 }
 
+/// Drop target edge for Level 2 docking (drop any tab on any edge of any stack).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockDropEdge {
+    Center,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
 /// Complete dock layout message payload stored in preorder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DockLayout {
@@ -254,6 +264,88 @@ impl DockLayout {
             tab_ids.push(tab_id);
             *shown_tab = tab_id;
         }
+        true
+    }
+
+    /// Level 2 docking: drops `tab_id` onto `edge` of stack node `target_node_idx`.
+    /// `Center` adds it to that stack; `Left`/`Right`/`Top`/`Bottom` replaces that
+    /// stack with a 2-child split containing the original stack and a new stack
+    /// holding `tab_id`.
+    pub fn drop_tab(
+        &mut self,
+        tab_id: u16,
+        target_node_idx: usize,
+        edge: DockDropEdge,
+    ) -> bool {
+        if matches!(edge, DockDropEdge::Center) {
+            return self.move_tab(tab_id, target_node_idx);
+        }
+        if !matches!(self.nodes.get(target_node_idx), Some(DockNode::Stack { .. })) {
+            return false;
+        }
+
+        // Remove `tab_id` from its previous stack (if any).
+        let mut removed_from: Option<usize> = None;
+        for (i, node) in self.nodes.iter_mut().enumerate() {
+            if let DockNode::Stack {
+                tab_ids, shown_tab, ..
+            } = node
+            {
+                if let Some(pos) = tab_ids.iter().position(|&t| t == tab_id) {
+                    tab_ids.remove(pos);
+                    if *shown_tab == tab_id {
+                        *shown_tab = tab_ids.first().copied().unwrap_or(0);
+                    }
+                    removed_from = Some(i);
+                    break;
+                }
+            }
+        }
+        if removed_from.is_none() {
+            return false;
+        }
+
+        let horizontal = matches!(edge, DockDropEdge::Left | DockDropEdge::Right);
+        let new_first = matches!(edge, DockDropEdge::Left | DockDropEdge::Top);
+
+        let orig = self.nodes[target_node_idx].clone();
+        let orig_share = match orig {
+            DockNode::Stack { share, .. } => share,
+            _ => 1000,
+        };
+        let split = DockNode::Split {
+            horizontal,
+            share: orig_share,
+            child_count: 2,
+        };
+        let new_stack = DockNode::Stack {
+            share: 500,
+            shown_tab: tab_id,
+            flags: 0,
+            tab_ids: vec![tab_id],
+        };
+        let orig_resized = match orig {
+            DockNode::Stack {
+                shown_tab,
+                flags,
+                tab_ids,
+                ..
+            } => DockNode::Stack {
+                share: 500,
+                shown_tab,
+                flags,
+                tab_ids,
+            },
+            other => other,
+        };
+
+        let replacement = if new_first {
+            vec![split, new_stack, orig_resized]
+        } else {
+            vec![split, orig_resized, new_stack]
+        };
+        self.nodes
+            .splice(target_node_idx..=target_node_idx, replacement);
         true
     }
 }

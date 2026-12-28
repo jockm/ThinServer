@@ -10,7 +10,7 @@ use thinsrv::policy::guard::{PolicyConfig, PolicyGuard};
 use thinsrv::proto::codec::{ElementRecord, Header, Writer};
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::{SessionState, SessionStore};
-use thinsrv::ui::dock::{DockLayout, DockNode};
+use thinsrv::ui::dock::{DockDropEdge, DockLayout, DockNode};
 use thinsrv::ui::types::{LayoutHint, TabLayoutMode};
 use thinsrv::ui::ui_host::{UiBackend, UiHost};
 
@@ -339,4 +339,66 @@ fn test_fill_flag_64_tabs_and_title_limit() {
         ),
         Err(THINS_ERR_QUOTA_EXCEEDED)
     );
+}
+
+#[test]
+fn test_dock_level2_drop_tab_on_any_edge() {
+    let base = DockLayout {
+        layout_no: 1,
+        nodes: vec![
+            DockNode::Split {
+                horizontal: true,
+                share: 1000,
+                child_count: 2,
+            },
+            DockNode::Stack {
+                share: 500,
+                shown_tab: 1,
+                flags: 0,
+                tab_ids: vec![1, 2],
+            },
+            DockNode::Stack {
+                share: 500,
+                shown_tab: 3,
+                flags: THINS_DOCK_STACK_MAIN,
+                tab_ids: vec![3],
+            },
+        ],
+    };
+
+    // Drop tab 2 onto Bottom edge of stack index 2 (main): replaces index 2 with V-split.
+    let mut bottom = base.clone();
+    assert!(bottom.drop_tab(2, 2, DockDropEdge::Bottom));
+    assert_eq!(bottom.nodes.len(), 5);
+    assert!(matches!(
+        bottom.nodes[2],
+        DockNode::Split {
+            horizontal: false,
+            child_count: 2,
+            ..
+        }
+    ));
+    assert_eq!(bottom.shown_tabs(), vec![1, 3, 2]);
+    // Wire round-trip succeeds on the new nested layout.
+    let rt = DockLayout::decode(&bottom.encode().unwrap()).unwrap();
+    assert_eq!(rt, bottom);
+
+    // Drop tab 2 onto Left edge of stack index 2: new stack precedes original.
+    let mut left = base.clone();
+    assert!(left.drop_tab(2, 2, DockDropEdge::Left));
+    assert!(matches!(
+        left.nodes[2],
+        DockNode::Split {
+            horizontal: true,
+            child_count: 2,
+            ..
+        }
+    ));
+    assert_eq!(left.shown_tabs(), vec![1, 2, 3]);
+
+    // Drop tab 2 onto Center of stack index 2: stacks without adding a split.
+    let mut center = base;
+    assert!(center.drop_tab(2, 2, DockDropEdge::Center));
+    assert_eq!(center.nodes.len(), 3);
+    assert_eq!(center.shown_tabs(), vec![1, 2]);
 }

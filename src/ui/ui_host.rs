@@ -237,7 +237,7 @@ impl UiHost {
         backend.end_window();
     }
 
-    fn render_tab<B: UiBackend>(
+    pub fn render_tab<B: UiBackend>(
         backend: &mut B,
         session: &mut SessionState,
         sid: u16,
