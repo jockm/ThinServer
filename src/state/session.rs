@@ -4,9 +4,9 @@ use std::net::Ipv4Addr;
 use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::ElementRecord;
 use crate::proto::constants::*;
-use crate::ui::code_editor::CodeBufferStore;
+use crate::ui::code_editor::{CodeBufferStore, CodeEditMsg, CodeStateMsg};
 use crate::ui::dock::DockLayout;
-use crate::ui::items::{KeyShortcut, ListStore, MenuStore};
+use crate::ui::items::{ItemEvtMsg, KeyShortcut, ListStore, MenuStore};
 use crate::ui::types::{TabLayoutMode, UiElement, UiEvent, UiTab, UiWindow};
 
 pub const THINS_TAB_FLAG_SELECT_NOW: u16 = 1 << 0;
@@ -51,6 +51,10 @@ pub struct SessionState {
     pub lists: ListStore,
     pub menus: MenuStore,
     pub shortcuts: Vec<KeyShortcut>,
+    pub pending_item_events: VecDeque<ItemEvtMsg>,
+    pub pending_layout_event: Option<DockLayout>,
+    pub pending_code_events: VecDeque<CodeEditMsg>,
+    pub pending_code_states: VecDeque<CodeStateMsg>,
 }
 
 impl SessionState {
@@ -95,6 +99,10 @@ impl SessionState {
             lists: ListStore::new(),
             menus: MenuStore::default(),
             shortcuts: Vec::new(),
+            pending_item_events: VecDeque::new(),
+            pending_layout_event: None,
+            pending_code_events: VecDeque::new(),
+            pending_code_states: VecDeque::new(),
         }
     }
 

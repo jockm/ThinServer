@@ -502,6 +502,141 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
         // Never close locally; wait for client to delete/close tab.
         false
     }
+
+    fn context_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab_id: &mut Self::Tab,
+        _surface: egui_dock::SurfaceIndex,
+        _node: egui_dock::NodeIndex,
+    ) {
+        if let Some(entries) = self.session.menus.get(*tab_id, 0, 0).map(|s| s.to_vec()) {
+            for e in entries {
+                if (e.flags & (1 << 2)) != 0 {
+                    ui.separator();
+                }
+                let enabled = (e.flags & (1 << 0)) == 0;
+                let label = if (e.flags & (1 << 1)) != 0 {
+                    format!("✓ {}", e.text)
+                } else {
+                    e.text.clone()
+                };
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    self.session
+                        .pending_item_events
+                        .push_back(thinsrv::ui::items::ItemEvtMsg {
+                            tab_id: *tab_id,
+                            elem_id: 0,
+                            kind: THINS_ITEM_EVT_MENU,
+                            entry_id: e.entry_id,
+                            item: 0,
+                        });
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+        }
+        if self.session.tabs.get(tab_id).is_some_and(|t| t.is_closable()) && ui.button("Close").clicked() {
+            self.session.push_event(UiEvent {
+                session_id: self.session.session_id,
+                tab_id: *tab_id,
+                elem_id: 0,
+                evt_type: THINS_EVT_TAB_CLOSE,
+                val: *tab_id as u32,
+                text: String::new(),
+            });
+            ui.close_menu();
+        }
+        if self.session.initial_dock_layout.is_some() && ui.button("Reset Layout").clicked() {
+            if self.session.reset_dock_layout() {
+                self.session.pending_layout_event = self.session.dock_layout.clone();
+            }
+            ui.close_menu();
+        }
+    }
+}
+
+fn wire_key_to_egui(code: u16) -> Option<egui::Key> {
+    match code {
+        65..=90 => Some(match code as u8 {
+            b'A' => egui::Key::A,
+            b'B' => egui::Key::B,
+            b'C' => egui::Key::C,
+            b'D' => egui::Key::D,
+            b'E' => egui::Key::E,
+            b'F' => egui::Key::F,
+            b'G' => egui::Key::G,
+            b'H' => egui::Key::H,
+            b'I' => egui::Key::I,
+            b'J' => egui::Key::J,
+            b'K' => egui::Key::K,
+            b'L' => egui::Key::L,
+            b'M' => egui::Key::M,
+            b'N' => egui::Key::N,
+            b'O' => egui::Key::O,
+            b'P' => egui::Key::P,
+            b'Q' => egui::Key::Q,
+            b'R' => egui::Key::R,
+            b'S' => egui::Key::S,
+            b'T' => egui::Key::T,
+            b'U' => egui::Key::U,
+            b'V' => egui::Key::V,
+            b'W' => egui::Key::W,
+            b'X' => egui::Key::X,
+            b'Y' => egui::Key::Y,
+            _ => egui::Key::Z,
+        }),
+        257 => Some(egui::Key::F1),
+        258 => Some(egui::Key::F2),
+        259 => Some(egui::Key::F3),
+        260 => Some(egui::Key::F4),
+        261 => Some(egui::Key::F5),
+        262 => Some(egui::Key::F6),
+        263 => Some(egui::Key::F7),
+        264 => Some(egui::Key::F8),
+        265 => Some(egui::Key::F9),
+        266 => Some(egui::Key::F10),
+        267 => Some(egui::Key::F11),
+        268 => Some(egui::Key::F12),
+        269 => Some(egui::Key::Escape),
+        270 => Some(egui::Key::Enter),
+        271 => Some(egui::Key::Tab),
+        _ => None,
+    }
+}
+
+fn match_session_shortcuts(ctx: &egui::Context, sess: &mut thinsrv::state::session::SessionState) {
+    if sess.shortcuts.is_empty() {
+        return;
+    }
+    let active_tab = sess.active_tab_id.unwrap_or(0);
+    let mut fired = Vec::new();
+    ctx.input_mut(|i| {
+        for sc in &sess.shortcuts {
+            if let Some(key) = wire_key_to_egui(sc.key) {
+                let mods = egui::Modifiers {
+                    alt: (sc.modifiers & (1 << 2)) != 0,
+                    ctrl: (sc.modifiers & (1 << 3)) != 0,
+                    shift: (sc.modifiers & (1 << 1)) != 0,
+                    mac_cmd: false,
+                    command: (sc.modifiers & (1 << 0)) != 0,
+                };
+                if i.consume_key(mods, key) {
+                    fired.push(sc.key_id);
+                }
+            }
+        }
+    });
+    for key_id in fired {
+        sess.push_event(UiEvent {
+            session_id: sess.session_id,
+            tab_id: active_tab,
+            elem_id: 0,
+            evt_type: THINS_EVT_KEY,
+            val: key_id as u32,
+            text: String::new(),
+        });
+    }
 }
 
 fn build_dock_state(
@@ -616,6 +751,8 @@ impl eframe::App for ThinServerApp {
                 }
             }
 
+            let mut extra_packets: Vec<(std::net::Ipv4Addr, u16, u16, u8, u16, Vec<u8>)> =
+                Vec::new();
             egui::CentralPanel::default().show(ctx, |ui| {
                 if session_ids.is_empty() {
                     ui.heading("Universal Thin Server");
@@ -630,6 +767,7 @@ impl eframe::App for ThinServerApp {
                         .get(&sid)
                         .is_some_and(|c| c.attached);
                     if let Some(sess) = core.sessions.sessions.get_mut(&sid) {
+                        match_session_shortcuts(ui.ctx(), sess);
                         let title = sess.window.title.clone();
                         let active_tab = sess.active_tab_id.unwrap_or(0);
                         let is_fill = (sess.window.flags & THINS_SESS_FLAG_FILL) != 0;
@@ -700,11 +838,63 @@ impl eframe::App for ThinServerApp {
                         while let Some(evt) = sess.pop_event() {
                             events_to_send.push((sess.owner_ip, sess.reply_port, evt));
                         }
+                        while let Some(ievt) = sess.pending_item_events.pop_front() {
+                            extra_packets.push((
+                                sess.owner_ip,
+                                sess.reply_port,
+                                sid,
+                                THINS_MSG_ITEM_EVT,
+                                THINS_FLAG_ACK_REQ,
+                                thinsrv::ui::items::encode_item_evt(&ievt),
+                            ));
+                        }
+                        if let Some(layout) = sess.pending_layout_event.take() {
+                            if let Ok(p) = layout.encode() {
+                                extra_packets.push((
+                                    sess.owner_ip,
+                                    sess.reply_port,
+                                    sid,
+                                    THINS_MSG_LAYOUT_EVT,
+                                    THINS_FLAG_ACK_REQ,
+                                    p,
+                                ));
+                            }
+                        }
+                        while let Some(ce) = sess.pending_code_events.pop_front() {
+                            let flags = if ce.more {
+                                THINS_FLAG_MORE
+                            } else {
+                                0
+                            };
+                            if let Ok(p) = thinsrv::ui::code_editor::encode_code_edit(&ce) {
+                                extra_packets.push((
+                                    sess.owner_ip,
+                                    sess.reply_port,
+                                    sid,
+                                    THINS_MSG_CODE_EVT,
+                                    flags,
+                                    p,
+                                ));
+                            }
+                        }
+                        while let Some(cs) = sess.pending_code_states.pop_front() {
+                            extra_packets.push((
+                                sess.owner_ip,
+                                sess.reply_port,
+                                sid,
+                                THINS_MSG_CODE_STATE,
+                                0,
+                                thinsrv::ui::code_editor::encode_code_state(&cs),
+                            ));
+                        }
                     }
                 }
             });
 
             core.send_ui_events(events_to_send);
+            for (ip, port, sid, msg_type, flags, payload) in extra_packets {
+                core.send_session_msg(ip, port, sid, msg_type, flags, &payload);
+            }
         }
 
         for (sid, title, attached, reset_requested, chunks) in console_rx_updates {
