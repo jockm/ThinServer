@@ -8,20 +8,23 @@ A lightweight, policy-enforced **UDP File and Display-List UI Server** written i
 - **Display PostScript with Enforced Policy:** Clients send declarative **display lists** and **layout hints** rather than raw pixels. The server enforces IP allowlists, per-session quotas, window/tab isolation, and filesystem sandboxing.
 - **Session → Window → Tabs → Display Lists:** Each `session_id` owns one window containing multiple tabs (`tab_id`), each with its own display list and element IDs (`elem_id`).
 - **Toolkit-Agnostic UI Layer:** Uses neutral UI element and layout abstractions mapped onto **egui** via the `UiBackend` trait, keeping the wire protocol portable across toolkits and platforms (**macOS first**, plus **Linux** and **Windows**).
-- **Sandboxed File Serving:** Root-jailed `OPEN`, `CLOSE`, `STAT`, offset-addressed `READ`/`WRITE`, and **paginated `FILE_LIST`** so large directories never overwhelm small clients.
+- **Sandboxed File Serving:** Root-jailed `OPEN`, `CLOSE`, `STAT`, offset-addressed `READ`/`WRITE`, and **paginated `FILE_LIST`** so large directories never overwhelm small clients. Client access to `.git` paths is unconditionally blocked in both `FsSandbox` and the 9P2000 server.
+- **IDE & Layout Capabilities (v0.2.0):** Display-list element ordering, layout hints/modes (`AUTO`, `COLS`, `ROWS`), nested `GROUP` boxes, contiguous `CHOICE` groups, `READONLY`/`HIGHLIGHT` flags, viewport-only `THINS_TYPE_CODE` editor with CRC-32 sync/styles/marks, `egui_dock` docking (`LAYOUT_SET`/`LAYOUT_EVT`), `THINS_TYPE_LIST` tree views (4,096 rows), context menus, keyboard shortcuts, and opt-in host-side git (`[[clients.git]]`).
 
 ## Repository Layout
 
 - `docs/ARCHITECTURE_AND_PROTOCOL.md` — Full design intent, policy model, wire protocol tables, and repository architecture.
+- `docs/ROADMAP.md` & `docs/ACTIVE.md` — Completed roadmap (Steps 11–29) and current status.
 - `src/proto/` — Protocol constants (`constants.rs`) and safe 16-bit-aligned binary codec (`codec.rs`).
 - `src/policy/` — IPv4 allowlist, session leases/takeover rules, and resource quotas (`guard.rs`).
 - `src/state/` — Retained `Session -> Window -> Tab -> Element` state store (`session.rs`).
-- `src/fs/` — Root-jailed file I/O and paginated directory listing (`sandbox.rs`).
-- `src/net/` — UDP socket bridge, duplicate suppression with cached replies, `ACK`/retry queue, and the receiver used by the network thread (`udp.rs`).
-- `src/ui/` — Toolkit-agnostic UI types (`types.rs`) and egui renderer bridge (`ui_host.rs`).
+- `src/fs/` — Root-jailed file I/O, `.git` blocking, and paginated directory listing (`sandbox.rs`).
+- `src/git/` — Opt-in, hardened host-side git job runner (`mod.rs`).
+- `src/net/` — UDP socket bridge, duplicate suppression with cached replies, `ACK`/retry queue, async network proxy (`proxy.rs`), and the receiver used by the network thread (`udp.rs`).
+- `src/ui/` — Toolkit-agnostic UI types (`types.rs`), renderer bridge (`ui_host.rs`), code editor buffer/sync (`code_editor.rs`), dock layout tree (`dock.rs`), list/menu/shortcut state (`items.rs`), and serial console (`serial_console.rs`).
 - `src/core/` — Packet router and `UI_EVT` serializer (`router.rs`); the shared server state and the network thread that serves datagrams as they arrive (`server.rs`).
-- `src/main.rs` — Server entry point and window: it starts the network thread and only draws sessions and sends their UI events.
-- `tests/wire_and_policy.rs` — Unit and integration tests for wire encoding, policy enforcement, and file sandboxing.
+- `src/main.rs` — Server entry point and window (`egui` + `egui_dock`): starts the network thread, draws sessions, and sends their UI events.
+- `tests/` — Integration tests for wire/policy, `.git` blocking, host-side git, net proxy, network thread, 9P2000, UI layout, code editor, docking, lists/menus/shortcuts, and serial console.
 
 ## Getting Started
 
