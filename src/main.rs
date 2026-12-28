@@ -64,6 +64,12 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         resp.clicked()
     }
 
+    fn tab_close_button(&mut self, _tab_id: u16) -> bool {
+        let resp = self.ui.small_button("×");
+        self.last_rect = Some(resp.rect);
+        resp.clicked()
+    }
+
     fn begin_layout_row(&mut self, _mode: TabLayoutMode, _arg0: u16, hint: LayoutHint) {
         self.active_hint = hint;
         if matches!(hint, LayoutHint::NewRow) {

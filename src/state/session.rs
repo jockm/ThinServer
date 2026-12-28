@@ -5,6 +5,7 @@ use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::ElementRecord;
 use crate::proto::constants::*;
 use crate::ui::code_editor::CodeBufferStore;
+use crate::ui::dock::DockLayout;
 use crate::ui::types::{TabLayoutMode, UiElement, UiEvent, UiTab, UiWindow};
 
 pub const THINS_TAB_FLAG_SELECT_NOW: u16 = 1 << 0;
@@ -44,6 +45,8 @@ pub struct SessionState {
     pub active_tab_id: Option<u16>,
     pub pending_events: VecDeque<UiEvent>,
     pub code_buffers: CodeBufferStore,
+    pub dock_layout: Option<DockLayout>,
+    pub initial_dock_layout: Option<DockLayout>,
 }
 
 impl SessionState {
@@ -83,6 +86,8 @@ impl SessionState {
             active_tab_id: Some(default_tab_id),
             pending_events: VecDeque::new(),
             code_buffers: CodeBufferStore::new(),
+            dock_layout: None,
+            initial_dock_layout: None,
         }
     }
 
@@ -289,6 +294,22 @@ impl SessionState {
 
     pub fn push_event(&mut self, event: UiEvent) {
         self.pending_events.push_back(event);
+    }
+
+    pub fn set_dock_layout(&mut self, layout: DockLayout) {
+        if self.initial_dock_layout.is_none() || layout.layout_no == 0 {
+            self.initial_dock_layout = Some(layout.clone());
+        }
+        self.dock_layout = Some(layout);
+    }
+
+    pub fn reset_dock_layout(&mut self) -> bool {
+        if let Some(init) = self.initial_dock_layout.clone() {
+            self.dock_layout = Some(init);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn pop_event(&mut self) -> Option<UiEvent> {

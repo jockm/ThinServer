@@ -14,6 +14,9 @@ pub trait UiBackend {
     fn end_window(&mut self);
 
     fn tab_button(&mut self, tab_id: u16, title: &str, is_active: bool) -> bool;
+    fn tab_close_button(&mut self, _tab_id: u16) -> bool {
+        false
+    }
 
     fn begin_layout_row(&mut self, mode: TabLayoutMode, arg0: u16, hint: LayoutHint);
     fn end_layout_row(&mut self);
@@ -152,17 +155,37 @@ impl UiHost {
         let tab_ids: Vec<u16> = session.tabs.keys().copied().collect();
         let current_active = session.active_tab_id;
         let mut clicked_tab: Option<u16> = None;
+        let mut closed_tabs: Vec<u16> = Vec::new();
 
         backend.begin_layout_row(TabLayoutMode::Auto, 0, LayoutHint::NewRow);
         for tid in &tab_ids {
             if let Some(tab) = session.tabs.get(tid) {
                 let is_active = Some(*tid) == current_active;
-                if backend.tab_button(*tid, &tab.title, is_active) && !is_active {
+                let shown_title = if tab.is_modified() {
+                    format!("{} *", tab.title)
+                } else {
+                    tab.title.clone()
+                };
+                if backend.tab_button(*tid, &shown_title, is_active) && !is_active {
                     clicked_tab = Some(*tid);
+                }
+                if tab.is_closable() && backend.tab_close_button(*tid) {
+                    closed_tabs.push(*tid);
                 }
             }
         }
         backend.end_layout_row();
+
+        for tid in closed_tabs {
+            session.push_event(UiEvent {
+                session_id: sid,
+                tab_id: tid,
+                elem_id: 0,
+                evt_type: THINS_EVT_TAB_CLOSE,
+                val: tid as u32,
+                text: String::new(),
+            });
+        }
 
         if let Some(new_tid) = clicked_tab {
             session.active_tab_id = Some(new_tid);
@@ -176,21 +199,48 @@ impl UiHost {
             });
         }
 
-        let active_id = match session.active_tab_id {
-            Some(id) => id,
-            None => {
-                backend.end_window();
-                return;
+        let tabs_to_render: Vec<u16> = match &session.dock_layout {
+            Some(layout) => {
+                let resolved = layout.resolve(&tab_ids, session.active_tab_id);
+                let shown = resolved.shown_tabs();
+                if shown.is_empty() {
+                    match session.active_tab_id {
+                        Some(id) => vec![id],
+                        None => {
+                            backend.end_window();
+                            return;
+                        }
+                    }
+                } else {
+                    shown
+                }
             }
-        };
-
-        let (tab_mode, tab_arg0, mut elems): (TabLayoutMode, u16, Vec<UiElement>) =
-            match session.tabs.get(&active_id) {
-                Some(tab) => (tab.layout_mode, tab.layout_arg0, tab.ordered_elements()),
+            None => match session.active_tab_id {
+                Some(id) => vec![id],
                 None => {
                     backend.end_window();
                     return;
                 }
+            },
+        };
+
+        for active_id in tabs_to_render {
+            Self::render_tab(backend, session, sid, active_id);
+        }
+
+        backend.end_window();
+    }
+
+    fn render_tab<B: UiBackend>(
+        backend: &mut B,
+        session: &mut SessionState,
+        sid: u16,
+        active_id: u16,
+    ) {
+        let (tab_mode, tab_arg0, mut elems): (TabLayoutMode, u16, Vec<UiElement>) =
+            match session.tabs.get(&active_id) {
+                Some(tab) => (tab.layout_mode, tab.layout_arg0, tab.ordered_elements()),
+                None => return,
             };
 
         let mut emitted: Vec<UiEvent> = Vec::new();
@@ -440,8 +490,6 @@ impl UiHost {
                 k += 1;
             }
         }
-
-        backend.end_window();
 
         if let Some(tab) = session.tabs.get_mut(&active_id) {
             for e in elems {

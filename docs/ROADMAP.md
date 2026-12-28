@@ -30,7 +30,7 @@ Recommended implementation order from the proposals: **28** (small, urgent stand
 | 19 | TS-1 | Draw `READONLY` and `HIGHLIGHT`; decouple log height from `aux1` byte cap | WindowLayout §7 | — | Done |
 | 20 | TS-2 | Code editor element (`THINS_TYPE_CODE`), sync/edit/check protocol | ParticleBuilder §3 | 8 | Done |
 | 21 | TS-2 | Code colours (`CODE_STYLE`), margin marks (`CODE_MARK`), view/state sync | ParticleBuilder §4 | 8 | Done |
-| 22 | TS-3 | Docking Level 1: edge views, stacks, split editor, tab drag | ParticleBuilder §5 | 9 | Pending |
+| 22 | TS-3 | Docking Level 1: edge views, stacks, split editor, tab drag | ParticleBuilder §5 | 9 | Done |
 | 27 | TS-3 | Fill-window session flag, window size hints, 64 tabs, title limit, console btn | ParticleBuilder §9 | — | Pending |
 | 23 | TS-3 | Docking Level 2 (goal, post-MVP): drop any tab on any edge of any stack | ParticleBuilder §5 | 9 | Pending |
 | 25 | TS-4 | Tree/list element with levels (`THINS_TYPE_LIST`), 4,096 rows, lazy children | ParticleBuilder §7 | 10 | Pending |

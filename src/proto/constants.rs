@@ -98,6 +98,7 @@ pub const THINS_CAP_NET_PROXY: u16 = 1 << 5;
 pub const THINS_CAP_CONSOLE: u16 = 1 << 6;
 pub const THINS_CAP_UI_LAYOUT: u16 = 1 << 7;
 pub const THINS_CAP_CODE: u16 = 1 << 8;
+pub const THINS_CAP_DOCK: u16 = 1 << 9;
 
 // Code editor messages (0x25..=0x28 C->S, 0x31/0x35 S->C)
 pub const THINS_MSG_CODE_LOAD: u8 = 0x25;
@@ -107,8 +108,10 @@ pub const THINS_MSG_CODE_CHECK: u8 = 0x28;
 pub const THINS_MSG_CODE_STYLE: u8 = 0x29;
 pub const THINS_MSG_CODE_MARK: u8 = 0x2A;
 pub const THINS_MSG_CODE_VIEW: u8 = 0x2B;
+pub const THINS_MSG_LAYOUT_SET: u8 = 0x2C;
 pub const THINS_MSG_CODE_EVT: u8 = 0x31;
 pub const THINS_MSG_CODE_STATE: u8 = 0x32;
+pub const THINS_MSG_LAYOUT_EVT: u8 = 0x33;
 pub const THINS_MSG_CODE_CHECK_RESP: u8 = 0x35;
 
 pub const THINS_CODE_VIEW_FLAG_FOCUS: u16 = 1 << 0;
@@ -170,7 +173,19 @@ pub const THINS_SESS_FLAG_ALLOW_TAKEOVER: u16 = 1 << 0;
 pub const THINS_TAB_FLAG_SELECT_NOW: u16 = 1 << 0;
 pub const THINS_TAB_FLAG_CLEAR_EXISTING: u16 = 1 << 1;
 
-// UI event types (u16)
+// Tab flags (TAB_SET)
+pub const THINS_TAB_FLAG_CLOSABLE: u16 = 1 << 2;
+pub const THINS_TAB_FLAG_MODIFIED: u16 = 1 << 3;
+
+// Dock node kinds and stack flags
+pub const THINS_DOCK_KIND_SPLIT_H: u16 = 1;
+pub const THINS_DOCK_KIND_SPLIT_V: u16 = 2;
+pub const THINS_DOCK_KIND_STACK: u16 = 3;
+pub const THINS_DOCK_STACK_MAIN: u16 = 1 << 0;
+pub const THINS_DOCK_STACK_KEEP_EMPTY: u16 = 1 << 1;
+
+// UI event kinds (additional)
+pub const THINS_EVT_TAB_CLOSE: u16 = 6;
 pub const THINS_EVT_CLICK: u16 = 1;
 pub const THINS_EVT_CHANGE: u16 = 2;
 pub const THINS_EVT_SUBMIT: u16 = 3;

@@ -182,6 +182,14 @@ impl UiTab {
         }
         out
     }
+
+    pub fn is_closable(&self) -> bool {
+        (self.flags & THINS_TAB_FLAG_CLOSABLE) != 0
+    }
+
+    pub fn is_modified(&self) -> bool {
+        (self.flags & THINS_TAB_FLAG_MODIFIED) != 0
+    }
 }
 
 #[derive(Debug, Clone)]

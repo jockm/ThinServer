@@ -23,6 +23,7 @@ pub fn advertised_capabilities() -> u16 {
         | THINS_CAP_CONSOLE
         | THINS_CAP_UI_LAYOUT
         | THINS_CAP_CODE
+        | THINS_CAP_DOCK
 }
 
 pub struct OutboundPacket {
@@ -976,6 +977,19 @@ impl<'a> PacketRouter<'a> {
                     .get_mut(msg.tab_id, msg.elem_id)
                     .ok_or(THINS_ERR_BAD_ID)?;
                 buf.apply_view(&msg)?;
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_LAYOUT_SET => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let layout = crate::ui::dock::DockLayout::decode(payload)?;
+                sess.set_dock_layout(layout);
                 Ok(Some(OutboundPacket {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
