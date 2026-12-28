@@ -10,6 +10,33 @@ use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::{encode_long_list_entry, LongListEntry, Writer};
 use crate::proto::constants::*;
 
+/// Returns true if a single path component names a `.git` file or directory,
+/// matching case-insensitively and covering Windows aliases (trailing dots/spaces
+/// and 8.3 short names such as `GIT~1`).
+pub fn is_git_component(name: &str) -> bool {
+    let trimmed = name.trim_end_matches(['.', ' ']);
+    if trimmed.eq_ignore_ascii_case(".git") {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 5
+        && bytes[..4].eq_ignore_ascii_case(b"git~")
+        && bytes[4..].iter().all(|b| b.is_ascii_digit())
+}
+
+/// Returns true if any normal component in `path` matches [`is_git_component`].
+pub fn path_contains_git(path: &Path) -> bool {
+    path.components().any(|comp| match comp {
+        Component::Normal(os) => os.to_str().is_some_and(is_git_component),
+        _ => false,
+    })
+}
+
+/// Returns true if any `/`-separated component in a relative path matches [`is_git_component`].
+pub fn rel_path_contains_git(rel: &str) -> bool {
+    rel.split('/').any(|seg| !seg.is_empty() && is_git_component(seg))
+}
+
 struct OpenFileEntry {
     session_id: u16,
     path: PathBuf,
@@ -76,7 +103,12 @@ impl FsSandbox {
         let mut clean_rel = PathBuf::new();
         for comp in rel.components() {
             match comp {
-                Component::Normal(part) => clean_rel.push(part),
+                Component::Normal(part) => {
+                    if part.to_str().is_some_and(is_git_component) {
+                        return Err(THINS_ERR_ACCESS_DENIED);
+                    }
+                    clean_rel.push(part);
+                }
                 Component::CurDir => {}
                 Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                     return Err(THINS_ERR_ACCESS_DENIED);
@@ -90,6 +122,11 @@ impl FsSandbox {
             if !canon.starts_with(&self.root) {
                 return Err(THINS_ERR_ACCESS_DENIED);
             }
+            if let Ok(canon_rel) = canon.strip_prefix(&self.root) {
+                if path_contains_git(canon_rel) {
+                    return Err(THINS_ERR_ACCESS_DENIED);
+                }
+            }
             return Ok(canon);
         }
 
@@ -98,6 +135,11 @@ impl FsSandbox {
                 if let Ok(canon_parent) = fs::canonicalize(parent) {
                     if !canon_parent.starts_with(&self.root) {
                         return Err(THINS_ERR_ACCESS_DENIED);
+                    }
+                    if let Ok(canon_rel) = canon_parent.strip_prefix(&self.root) {
+                        if path_contains_git(canon_rel) {
+                            return Err(THINS_ERR_ACCESS_DENIED);
+                        }
                     }
                     if let Some(name) = candidate.file_name() {
                         return Ok(canon_parent.join(name));
@@ -134,6 +176,9 @@ impl FsSandbox {
         for comp in rel.components() {
             match comp {
                 Component::Normal(seg) => {
+                    if seg.to_str().is_some_and(is_git_component) {
+                        return Err(THINS_ERR_ACCESS_DENIED);
+                    }
                     out.push(seg);
                     depth += 1;
                 }
@@ -146,6 +191,22 @@ impl FsSandbox {
 
         if depth == 0 || out == self.root {
             return Err(THINS_ERR_ACCESS_DENIED);
+        }
+        // Reject symlinks inside the sandbox that resolve into a `.git` path.
+        if let Ok(canon) = fs::canonicalize(&out) {
+            if let Ok(canon_rel) = canon.strip_prefix(&self.root) {
+                if path_contains_git(canon_rel) {
+                    return Err(THINS_ERR_ACCESS_DENIED);
+                }
+            }
+        } else if let Some(parent) = out.parent() {
+            if let Ok(canon_parent) = fs::canonicalize(parent) {
+                if let Ok(canon_rel) = canon_parent.strip_prefix(&self.root) {
+                    if path_contains_git(canon_rel) {
+                        return Err(THINS_ERR_ACCESS_DENIED);
+                    }
+                }
+            }
         }
         Ok(out)
     }
@@ -542,6 +603,9 @@ impl FsSandbox {
             }
 
             let name = entry.file_name().to_string_lossy().into_owned();
+            if is_git_component(&name) {
+                continue;
+            }
             names_and_types.push((name, etype, size));
         }
 

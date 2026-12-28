@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::{NinePConfig, ServerConfig};
 use crate::core::server::{lock_core, ServerCore};
+use crate::fs::sandbox::{is_git_component, path_contains_git, rel_path_contains_git};
 use crate::ninep::endpoints::{normalize_virtual_path, EndpointContext, EndpointRegistry};
 use crate::ninep::proto::*;
 
@@ -197,6 +198,9 @@ impl SharedState {
 
     fn resolve_real_path(&self, rel: &str) -> Result<PathBuf, String> {
         let clean = normalize_virtual_path(rel)?;
+        if rel_path_contains_git(&clean) {
+            return Err("access denied: .git access is blocked".to_string());
+        }
         let candidate = if clean.is_empty() {
             self.root_dir.clone()
         } else {
@@ -207,6 +211,11 @@ impl SharedState {
             if !canon.starts_with(&self.root_dir) {
                 return Err("access denied: path escapes root".to_string());
             }
+            if let Ok(canon_rel) = canon.strip_prefix(&self.root_dir) {
+                if path_contains_git(canon_rel) {
+                    return Err("access denied: .git access is blocked".to_string());
+                }
+            }
             return Ok(canon);
         }
         if let Some(parent) = candidate.parent() {
@@ -216,12 +225,20 @@ impl SharedState {
                 if !canon_parent.starts_with(&self.root_dir) {
                     return Err("access denied: path escapes root".to_string());
                 }
+                if let Ok(canon_rel) = canon_parent.strip_prefix(&self.root_dir) {
+                    if path_contains_git(canon_rel) {
+                        return Err("access denied: .git access is blocked".to_string());
+                    }
+                }
             }
         }
         Ok(candidate)
     }
 
     fn stat_path(&self, rel: &str) -> Result<Stat, String> {
+        if rel_path_contains_git(rel) {
+            return Err("access denied: .git access is blocked".to_string());
+        }
         let name = if rel.is_empty() {
             "/".to_string()
         } else {
@@ -287,13 +304,20 @@ impl SharedState {
         if rel.is_empty() {
             return Ok((true, false));
         }
+        if rel_path_contains_git(rel) {
+            return Err("access denied: .git access is blocked".to_string());
+        }
         if self.registry.get(rel).is_some() {
             return Ok((false, true));
         }
-        if let Ok(full) = self.resolve_real_path(rel) {
-            if full.exists() {
-                return Ok((full.is_dir(), false));
+        match self.resolve_real_path(rel) {
+            Ok(full) => {
+                if full.exists() {
+                    return Ok((full.is_dir(), false));
+                }
             }
+            Err(e) if e.contains(".git") => return Err(e),
+            Err(_) => {}
         }
         if self.registry.is_virtual_dir(rel) {
             return Ok((true, false));
@@ -302,6 +326,9 @@ impl SharedState {
     }
 
     fn read_dir_stats(&self, rel: &str) -> Result<Vec<u8>, String> {
+        if rel_path_contains_git(rel) {
+            return Err("access denied: .git access is blocked".to_string());
+        }
         let mut entries: BTreeMap<String, Stat> = BTreeMap::new();
 
         // Real filesystem entries (if directory exists on disk)
@@ -311,6 +338,9 @@ impl SharedState {
                 for item in rd {
                     let entry = item.map_err(|e| format!("read_dir entry failed: {e}"))?;
                     let name = entry.file_name().to_string_lossy().to_string();
+                    if is_git_component(&name) {
+                        continue;
+                    }
                     let child_rel = join_rel(rel, &name);
                     if let Ok(meta) = entry.metadata() {
                         entries.insert(
