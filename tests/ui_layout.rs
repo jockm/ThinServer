@@ -23,6 +23,7 @@ fn make_rec(id: u16, kind: u16, text: &str) -> ElementRecord {
 #[derive(Default)]
 struct RecordingBackend {
     labels: Vec<String>,
+    ops: Vec<String>,
 }
 
 impl UiBackend for RecordingBackend {
@@ -33,10 +34,13 @@ impl UiBackend for RecordingBackend {
     fn tab_button(&mut self, _tid: u16, _title: &str, _active: bool) -> bool {
         false
     }
-    fn begin_layout_row(&mut self, _mode: TabLayoutMode, _arg0: u16, _hint: LayoutHint) {}
+    fn begin_layout_row(&mut self, mode: TabLayoutMode, arg0: u16, _hint: LayoutHint) {
+        self.ops.push(format!("row({mode:?},{arg0})"));
+    }
     fn end_layout_row(&mut self) {}
     fn draw_label(&mut self, text: &str, _disabled: bool) {
         self.labels.push(text.to_string());
+        self.ops.push(format!("label({text})"));
     }
     fn draw_button(&mut self, _eid: u16, _text: &str, _disabled: bool) -> bool {
         false
@@ -76,8 +80,12 @@ impl UiBackend for RecordingBackend {
     }
     fn draw_log(&mut self, _eid: u16, _text: &str, _max_h: u16, _min_h: u16) {}
     fn draw_divider(&mut self) {}
-    fn draw_group_begin(&mut self, _title: &str, _cols: u16) {}
-    fn draw_group_end(&mut self) {}
+    fn draw_group_begin(&mut self, title: &str, cols: u16) {
+        self.ops.push(format!("group_begin({title},{cols})"));
+    }
+    fn draw_group_end(&mut self) {
+        self.ops.push("group_end".to_string());
+    }
     fn apply_accessibility(&mut self, _tooltip: &str, _alt_text: &str) {}
 }
 
@@ -227,6 +235,81 @@ fn test_layout_hints_and_modes() {
             (LayoutHint::FullWidth, vec![0]),
             (LayoutHint::FullWidth, vec![1]),
             (LayoutHint::FullWidth, vec![2]),
+        ]
+    );
+}
+
+#[test]
+fn test_nested_groups_and_auto_close() {
+    let policy = PolicyGuard::new(PolicyConfig::default());
+    let mut session = SessionState::new(
+        1,
+        Ipv4Addr::LOCALHOST,
+        5000,
+        "GroupTest".to_string(),
+        640,
+        480,
+        0,
+    );
+    session
+        .upsert_tab(&policy, 1, "Main".to_string(), 0, TabLayoutMode::Auto, 0)
+        .unwrap();
+
+    let group_open = |id: u16, title: &str, cols: u16| ElementRecord {
+        elem_id: id,
+        elem_type: THINS_TYPE_GROUP,
+        elem_flags: 0,
+        layout_hint: THINS_HINT_AUTO,
+        val: 1,
+        aux0: cols,
+        aux1: 0,
+        text: title.to_string(),
+    };
+    let group_close = |id: u16| ElementRecord {
+        elem_id: id,
+        elem_type: THINS_TYPE_GROUP,
+        elem_flags: 0,
+        layout_hint: THINS_HINT_AUTO,
+        val: 0,
+        aux0: 0,
+        aux1: 0,
+        text: String::new(),
+    };
+
+    session
+        .set_display_list(
+            &policy,
+            1,
+            TabLayoutMode::Auto,
+            0,
+            vec![
+                group_open(1, "Outer", 2),
+                make_rec(2, THINS_TYPE_LABEL, "a"),
+                group_open(3, "Inner", 0), // 0 inherits Outer's 2 cols
+                make_rec(4, THINS_TYPE_LABEL, "b"),
+                group_close(5),
+                make_rec(6, THINS_TYPE_LABEL, "c"),
+                // Intentionally leave Outer unclosed to verify auto-close.
+            ],
+        )
+        .unwrap();
+
+    let mut b = RecordingBackend::default();
+    UiHost::render_session(&mut b, &mut session);
+    assert_eq!(
+        b.ops,
+        vec![
+            "row(Auto,0)", // tab bar row
+            "group_begin(Outer,2)",
+            "row(Cols,2)",
+            "label(a)",
+            "group_begin(Inner,0)",
+            "row(Cols,2)",
+            "label(b)",
+            "group_end",
+            "row(Cols,2)",
+            "label(c)",
+            "group_end",
         ]
     );
 }

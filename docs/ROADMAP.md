@@ -25,7 +25,7 @@ Recommended implementation order from the proposals: **28** (small, urgent stand
 | 14 | TS-0 | Perform DNS lookup and `NET_OPEN` connect off the network thread | WindowLayout §8 | — | Done |
 | 15 | TS-1 | Draw elements in display-list order (not `BTreeMap` id order) | WindowLayout §3 | 7 | Done |
 | 16 | TS-1 | Implement layout hints (`AUTO`, `NEW_ROW`, `FULL_WIDTH`, `COMPACT`) and modes | WindowLayout §4 | 7 | Done |
-| 17 | TS-1 | Enclose elements inside `GROUP` containers with `aux0` columns (nested) | WindowLayout §5 | 7 | Pending |
+| 17 | TS-1 | Enclose elements inside `GROUP` containers with `aux0` columns (nested) | WindowLayout §5 | 7 | Done |
 | 18 | TS-1 | Exclusive `CHOICE` selection across contiguous `CHOICE` elements | WindowLayout §6 | 7 | Pending |
 | 19 | TS-1 | Draw `READONLY` and `HIGHLIGHT`; decouple log height from `aux1` byte cap | WindowLayout §7 | — | Pending |
 | 20 | TS-2 | Code editor element (`THINS_TYPE_CODE`), sync/edit/check protocol | ParticleBuilder §3 | 8 | Pending |
