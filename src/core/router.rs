@@ -270,14 +270,16 @@ impl<'a> PacketRouter<'a> {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default();
-                let secs_utc = now.as_secs().min(u32::MAX as u64) as u32;
+                let secs_utc_u64 = now.as_secs();
+                let secs_utc = secs_utc_u64.min(u32::MAX as u64) as u32;
                 let millis = now.subsec_millis() as u16;
+                let (tz_west, tz_minutes, dst) = host_timezone(secs_utc_u64);
                 let resp_payload = encode_time_get_resp(&TimeGetResp {
                     secs_utc,
                     millis,
-                    tz_west: 0,
-                    tz_minutes: 0,
-                    dst: 0,
+                    tz_west,
+                    tz_minutes,
+                    dst,
                 });
                 Ok(Some(OutboundPacket {
                     dest: src,
@@ -1006,4 +1008,94 @@ impl<'a> PacketRouter<'a> {
         encode_element_record(&mut w, rec)?;
         Ok(w.into_bytes())
     }
+}
+
+/// Returns `(tz_west, tz_minutes, dst)` for the host's local timezone at `secs_utc`.
+fn host_timezone(secs_utc: u64) -> (u16, u16, u16) {
+    #[cfg(unix)]
+    {
+        use std::ffi::{c_char, c_int, c_long};
+
+        #[repr(C)]
+        struct Tm {
+            tm_sec: c_int,
+            tm_min: c_int,
+            tm_hour: c_int,
+            tm_mday: c_int,
+            tm_mon: c_int,
+            tm_year: c_int,
+            tm_wday: c_int,
+            tm_yday: c_int,
+            tm_isdst: c_int,
+            tm_gmtoff: c_long,
+            tm_zone: *const c_char,
+        }
+
+        extern "C" {
+            fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+        }
+
+        let t = secs_utc as i64;
+        let mut tm = std::mem::MaybeUninit::<Tm>::zeroed();
+        // SAFETY: `t` and `tm` are valid pointers for the duration of `localtime_r`.
+        let ptr = unsafe { localtime_r(&t, tm.as_mut_ptr()) };
+        if !ptr.is_null() {
+            let tm = unsafe { tm.assume_init() };
+            let offset_secs = tm.tm_gmtoff as i64;
+            let tz_west = if offset_secs < 0 { 1 } else { 0 };
+            let tz_minutes = (offset_secs.unsigned_abs() / 60).min(u16::MAX as u64) as u16;
+            let dst = if tm.tm_isdst > 0 { 1 } else { 0 };
+            return (tz_west, tz_minutes, dst);
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTimeWin {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+
+        #[repr(C)]
+        struct TimeZoneInformation {
+            bias: i32,
+            standard_name: [u16; 32],
+            standard_date: SystemTimeWin,
+            standard_bias: i32,
+            daylight_name: [u16; 32],
+            daylight_date: SystemTimeWin,
+            daylight_bias: i32,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetTimeZoneInformation(lp_time_zone_information: *mut TimeZoneInformation) -> u32;
+        }
+
+        let mut tzi = std::mem::MaybeUninit::<TimeZoneInformation>::zeroed();
+        let ret = unsafe { GetTimeZoneInformation(tzi.as_mut_ptr()) };
+        if ret != u32::MAX {
+            let tzi = unsafe { tzi.assume_init() };
+            // Windows Bias satisfies UTC = local + bias (in minutes).
+            // TIME_ZONE_ID_DAYLIGHT == 2, TIME_ZONE_ID_STANDARD == 1.
+            let (total_bias, dst) = match ret {
+                2 => (tzi.bias + tzi.daylight_bias, 1),
+                1 => (tzi.bias + tzi.standard_bias, 0),
+                _ => (tzi.bias, 0),
+            };
+            let tz_west = if total_bias > 0 { 1 } else { 0 };
+            let tz_minutes = total_bias.unsigned_abs().min(u16::MAX as u32) as u16;
+            return (tz_west, tz_minutes, dst);
+        }
+    }
+
+    let _ = secs_utc;
+    (0, 0, 0)
 }

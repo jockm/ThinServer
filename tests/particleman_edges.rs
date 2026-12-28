@@ -633,3 +633,31 @@ fn test_ack_req_failure_sends_only_error() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_time_get_reports_host_timezone() {
+    let allowed = Ipv4Addr::new(127, 0, 0, 1);
+    let mut cfg = PolicyConfig::default();
+    cfg.enforce_allowlist = true;
+    cfg.allowed_ips.insert(allowed);
+    let mut policy = PolicyGuard::new(cfg);
+    let mut sessions = SessionStore::new();
+    let root = unique_temp_dir("time_get_tz");
+    let mut server_cfg = ServerConfig::default();
+    server_cfg.default_root_dir = root.clone();
+    server_cfg.clients[0].root_dir = Some(root.clone());
+    let mut fs_mgr = ClientFsManager::from_config(&server_cfg).unwrap();
+    let src = SocketAddrV4::new(allowed, 5000);
+    let mut consoles: HashMap<u16, ConsoleSessionState> = HashMap::new();
+    let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs_mgr, &mut consoles);
+
+    let (h, p) = send(&mut router, src, THINS_MSG_TIME_GET, 0, 1, &[]);
+    assert_eq!(h.msg_type, THINS_MSG_TIME_GET_RESP);
+    let resp = thinsrv::proto::codec::decode_time_get_resp(&p).unwrap();
+    assert!(resp.secs_utc > 0);
+    assert!(resp.tz_west <= 1);
+    assert!(resp.tz_minutes <= 14 * 60);
+    assert!(resp.dst <= 1);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
