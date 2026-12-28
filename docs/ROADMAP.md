@@ -22,7 +22,7 @@ Recommended implementation order from the proposals: **28** (small, urgent stand
 | 11 | TS-0 | Send `ERROR` instead of `ACK` when `ACK_REQ` fails (or apply before ACK) | WindowLayout §8 | — | Done |
 | 12 | TS-0 | Populate real host timezone in `TIME_GET` reply | WindowLayout §8 | — | Done |
 | 13 | TS-0 | `NET_OPEN`: try all resolved addresses; distinguish unknown host vs. refused | WindowLayout §8 | — | Done |
-| 14 | TS-0 | Perform DNS lookup and `NET_OPEN` connect off the network thread | WindowLayout §8 | — | Pending |
+| 14 | TS-0 | Perform DNS lookup and `NET_OPEN` connect off the network thread | WindowLayout §8 | — | Done |
 | 15 | TS-1 | Draw elements in display-list order (not `BTreeMap` id order) | WindowLayout §3 | 7 | Pending |
 | 16 | TS-1 | Implement layout hints (`AUTO`, `NEW_ROW`, `FULL_WIDTH`, `COMPACT`) and modes | WindowLayout §4 | 7 | Pending |
 | 17 | TS-1 | Enclose elements inside `GROUP` containers with `aux0` columns (nested) | WindowLayout §5 | 7 | Pending |

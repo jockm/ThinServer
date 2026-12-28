@@ -176,3 +176,95 @@ fn test_network_thread_serves_requests_as_they_arrive() {
     net.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_async_net_open_does_not_block_other_requests() {
+    let root = unique_temp_dir("async_net_open");
+
+    let mut policy_cfg = PolicyConfig::default();
+    policy_cfg.enforce_allowlist = true;
+    policy_cfg.allowed_ips.insert(Ipv4Addr::LOCALHOST);
+    let mut server_cfg = ServerConfig::default();
+    server_cfg.default_root_dir = root.clone();
+    server_cfg.clients[0].root_dir = Some(root.clone());
+    let fs = ClientFsManager::from_config(&server_cfg).unwrap();
+    let udp = UdpBridge::bind("127.0.0.1:0").unwrap();
+    let server = udp.local_addr().unwrap();
+    let core = Arc::new(Mutex::new(ServerCore::new(
+        PolicyGuard::new(policy_cfg),
+        SessionStore::new(),
+        fs,
+        udp,
+        "NetOpenAsyncTest".to_string(),
+        server.port(),
+    )));
+    let net = spawn_network_thread(Arc::clone(&core), Box::new(|| {})).unwrap();
+
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let client = Client { sock, server };
+
+    // Open session 1.
+    let mut open = Writer::new(16);
+    open.write_u16(0);
+    open.write_u16(640);
+    open.write_u16(480);
+    open.write_u16(4);
+    open.write_padded_bytes(b"Main");
+    let (hdr, _) = client.call(THINS_MSG_SESSION_OPEN, 1, 1, &open.into_bytes());
+    assert_eq!(hdr.msg_type, THINS_MSG_SESSION_OPEN_RESP);
+
+    // Send a NET_OPEN to an unknown host (runs off the network thread).
+    let mut req = Writer::new(64);
+    req.write_u16(THINS_NET_PROTO_TCP);
+    req.write_u16(80);
+    req.write_u16(0);
+    let host = b"nonexistent.invalid.thinsrv.test";
+    req.write_u16(host.len() as u16);
+    req.write_padded_bytes(host);
+    client.send(THINS_MSG_NET_OPEN, 1, 2, &req.into_bytes());
+
+    // Immediately send a TIME_GET from another session/client; it must respond quickly.
+    let t_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    t_sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let other = Client {
+        sock: t_sock,
+        server,
+    };
+    let started = Instant::now();
+    let (thdr, _) = other.call(THINS_MSG_TIME_GET, 0, 1, &[]);
+    assert_eq!(thdr.msg_type, THINS_MSG_TIME_GET_RESP);
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "TIME_GET stalled for {:?}",
+        started.elapsed()
+    );
+
+    // The async NET_OPEN must finish with THINS_ERR_NOT_FOUND.
+    let (nhdr, _) = client.recv();
+    assert_eq!(nhdr.msg_type, THINS_MSG_ERROR);
+    assert_eq!(nhdr.seq, 2);
+    assert_eq!(nhdr.status, THINS_ERR_NOT_FOUND);
+
+    // Now test a successful async NET_OPEN to a real loopback TCP listener.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accept_thread = std::thread::spawn(move || {
+        let _ = listener.accept();
+    });
+    let mut req = Writer::new(32);
+    req.write_u16(THINS_NET_PROTO_TCP);
+    req.write_u16(port);
+    req.write_u16(0);
+    let host = b"localhost";
+    req.write_u16(host.len() as u16);
+    req.write_padded_bytes(host);
+    let (ok_hdr, ok_payload) = client.call(THINS_MSG_NET_OPEN, 1, 3, &req.into_bytes());
+    assert_eq!(ok_hdr.msg_type, THINS_MSG_NET_OPEN_RESP);
+    let handle = Cursor::new(&ok_payload).read_u16().unwrap();
+    assert!(handle > 0);
+
+    accept_thread.join().unwrap();
+    net.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

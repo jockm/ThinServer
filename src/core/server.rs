@@ -5,11 +5,12 @@
 //! arrives. The window (or a test) shares the core through `Arc<Mutex<_>>` and only locks
 //! it to draw sessions and to send UI events, so round trips no longer wait for a frame.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -17,13 +18,21 @@ use std::time::{Duration, Instant};
 use crate::core::router::ConsoleSessionState;
 use crate::core::router::PacketRouter;
 use crate::fs::sandbox::ClientFsManager;
-use crate::net::proxy::NetProxyManager;
+use crate::net::proxy::{
+    connect_proxy_socket, validate_net_open_params, ConnectedProxySocket, NetProxyManager,
+};
 use crate::net::udp::{InboundCheck, InboundDatagram, UdpBridge, UdpReceiver};
 use crate::policy::guard::PolicyGuard;
-use crate::proto::codec::Header;
+use crate::proto::codec::{Cursor, Header, Writer};
 use crate::proto::constants::*;
 use crate::state::session::SessionStore;
 use crate::ui::types::UiEvent;
+
+struct PendingNetOpenResult {
+    src: SocketAddrV4,
+    req_hdr: Header,
+    result: Result<ConnectedProxySocket, u16>,
+}
 
 /// How long the network thread waits on the socket before running its timers
 /// (session expiry, retransmissions) when nothing arrives.
@@ -39,6 +48,9 @@ pub struct ServerCore {
     pub server_name: String,
     pub advertise_port: u16,
     start_instant: Instant,
+    net_open_tx: Sender<PendingNetOpenResult>,
+    net_open_rx: Receiver<PendingNetOpenResult>,
+    net_open_in_flight: HashSet<(SocketAddrV4, u16, u16)>,
 }
 
 impl ServerCore {
@@ -50,6 +62,7 @@ impl ServerCore {
         server_name: String,
         advertise_port: u16,
     ) -> Self {
+        let (net_open_tx, net_open_rx) = mpsc::channel();
         Self {
             policy,
             sessions,
@@ -60,6 +73,9 @@ impl ServerCore {
             server_name,
             advertise_port,
             start_instant: Instant::now(),
+            net_open_tx,
+            net_open_rx,
+            net_open_in_flight: HashSet::new(),
         }
     }
 
@@ -97,6 +113,10 @@ impl ServerCore {
                 }
                 return;
             }
+            if hdr.msg_type == THINS_MSG_NET_OPEN {
+                self.handle_net_open_async(dgram.src, hdr, &dgram.raw, now_ms);
+                return;
+            }
         }
 
         let outbound = self.router().handle_datagram(dgram.src, &dgram.raw, now_ms);
@@ -110,11 +130,151 @@ impl ServerCore {
         }
     }
 
-    /// Runs the timers: expires idle sessions and retransmits unacknowledged packets.
+    /// Runs the timers: drains completed async `NET_OPEN` connects, expires
+    /// idle sessions, and retransmits unacknowledged packets.
     pub fn tick(&mut self) {
         let now_ms = self.now_ms();
+        self.drain_net_opens(now_ms);
         self.router().prune_expired_sessions(now_ms);
         self.udp.tick_retries(now_ms);
+    }
+
+    fn send_and_remember(
+        &mut self,
+        src: SocketAddrV4,
+        req_hdr: &Header,
+        reply_hdr: &Header,
+        payload: &[u8],
+        now_ms: u64,
+    ) {
+        let _ = self.udp.send_datagram(src, reply_hdr, payload, now_ms);
+        if let Ok(raw) = reply_hdr.encode(payload) {
+            self.udp.remember_reply(src, req_hdr, src, raw);
+        }
+    }
+
+    fn make_reply_header(req: &Header, msg_type: u8, status: u16, payload_len: u16) -> Header {
+        Header {
+            version: THINS_PROTO_VER,
+            msg_type,
+            flags: THINS_FLAG_IS_REPLY,
+            session_id: req.session_id,
+            seq: req.seq,
+            payload_len,
+            status,
+        }
+    }
+
+    fn in_flight_opens_for_session(&self, session_id: u16) -> usize {
+        self.net_open_in_flight
+            .iter()
+            .filter(|(_, sid, _)| *sid == session_id)
+            .count()
+    }
+
+    /// Validates `NET_OPEN` on the network thread and offloads DNS lookup +
+    /// socket connect to a worker thread so a slow peer never stalls other boards.
+    fn handle_net_open_async(&mut self, src: SocketAddrV4, req_hdr: &Header, raw: &[u8], now_ms: u64) {
+        let key = (src, req_hdr.session_id, req_hdr.seq);
+        if self.net_open_in_flight.contains(&key) {
+            return;
+        }
+
+        let parse_res: Result<(u16, u16, String), u16> = (|| {
+            self.policy.check_ip(*src.ip())?;
+            let (_, payload) = Header::decode(raw)?;
+            let _ = self
+                .sessions
+                .get_active_mut(&mut self.policy, *src.ip(), src.port(), req_hdr.session_id, now_ms)?;
+            let mut c = Cursor::new(payload);
+            let proto = c.read_u16()?;
+            let remote_port = c.read_u16()?;
+            let net_flags = c.read_u16()?;
+            let host_len = c.read_u16()? as usize;
+            let host = c.read_padded_string(host_len, THINS_MAX_HOST_BYTES)?;
+            validate_net_open_params(proto, &host, remote_port, net_flags)?;
+            let max_sockets = self.policy.config.max_open_sockets_per_session;
+            let used = self.net_proxy.open_count_for_session(req_hdr.session_id)
+                + self.in_flight_opens_for_session(req_hdr.session_id);
+            if used >= max_sockets {
+                return Err(THINS_ERR_QUOTA_EXCEEDED);
+            }
+            Ok((proto, remote_port, host))
+        })();
+
+        let (proto, remote_port, host) = match parse_res {
+            Ok(v) => v,
+            Err(err_code) => {
+                let hdr = Self::make_reply_header(req_hdr, THINS_MSG_ERROR, err_code, 0);
+                self.send_and_remember(src, req_hdr, &hdr, &[], now_ms);
+                return;
+            }
+        };
+
+        self.net_open_in_flight.insert(key);
+        let tx = self.net_open_tx.clone();
+        let req_clone = req_hdr.clone();
+        let spawn_res = thread::Builder::new()
+            .name("thinsrv-net-open".to_string())
+            .spawn(move || {
+                let result = connect_proxy_socket(proto, &host, remote_port);
+                let _ = tx.send(PendingNetOpenResult {
+                    src,
+                    req_hdr: req_clone,
+                    result,
+                });
+            });
+        if spawn_res.is_err() {
+            self.net_open_in_flight.remove(&key);
+            let hdr = Self::make_reply_header(req_hdr, THINS_MSG_ERROR, THINS_ERR_IO_ERROR, 0);
+            self.send_and_remember(src, req_hdr, &hdr, &[], now_ms);
+        }
+    }
+
+    fn drain_net_opens(&mut self, now_ms: u64) {
+        while let Ok(done) = self.net_open_rx.try_recv() {
+            let key = (done.src, done.req_hdr.session_id, done.req_hdr.seq);
+            self.net_open_in_flight.remove(&key);
+
+            let max_sockets = self.policy.config.max_open_sockets_per_session;
+            let reply: Result<u16, u16> = (|| {
+                let _ = self.sessions.get_active_mut(
+                    &mut self.policy,
+                    *done.src.ip(),
+                    done.src.port(),
+                    done.req_hdr.session_id,
+                    now_ms,
+                )?;
+                let socket = done.result?;
+                self.net_proxy
+                    .insert_connected(done.req_hdr.session_id, socket, max_sockets)
+            })();
+
+            match reply {
+                Ok(handle) => {
+                    if (done.req_hdr.flags & THINS_FLAG_ACK_REQ) != 0 {
+                        let ack_hdr = Self::make_reply_header(&done.req_hdr, THINS_MSG_ACK, THINS_OK, 0);
+                        self.send_and_remember(done.src, &done.req_hdr, &ack_hdr, &[], now_ms);
+                    }
+                    let mut w = Writer::new(4);
+                    w.write_u16(handle);
+                    w.write_u16(0);
+                    let payload = w.into_bytes();
+                    let resp_hdr = Self::make_reply_header(
+                        &done.req_hdr,
+                        THINS_MSG_NET_OPEN_RESP,
+                        THINS_OK,
+                        payload.len() as u16,
+                    );
+                    self.send_and_remember(done.src, &done.req_hdr, &resp_hdr, &payload, now_ms);
+                }
+                Err(err_code) => {
+                    let err_hdr =
+                        Self::make_reply_header(&done.req_hdr, THINS_MSG_ERROR, err_code, 0);
+                    self.send_and_remember(done.src, &done.req_hdr, &err_hdr, &[], now_ms);
+                }
+            }
+        }
     }
 
     /// Sends UI events (clicks, changes, window closes) to the sessions that own them.

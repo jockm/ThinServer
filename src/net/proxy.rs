@@ -17,6 +17,83 @@ enum ProxySocket {
     Udp(UdpSocket),
 }
 
+/// An established non-blocking proxy socket ready to be registered with
+/// [`NetProxyManager::insert_connected`]. Produced off the network thread via
+/// [`connect_proxy_socket`].
+pub struct ConnectedProxySocket(ProxySocket);
+
+/// Validates `NET_OPEN` arguments without performing DNS or network I/O.
+pub fn validate_net_open_params(
+    proto: u16,
+    host: &str,
+    remote_port: u16,
+    flags: u16,
+) -> Result<(), u16> {
+    if flags != 0
+        || remote_port == 0
+        || host.is_empty()
+        || host.len() > THINS_MAX_HOST_BYTES
+        || host.contains('\0')
+        || (proto != THINS_NET_PROTO_TCP && proto != THINS_NET_PROTO_UDP)
+    {
+        return Err(THINS_ERR_BAD_PACKET);
+    }
+    Ok(())
+}
+
+/// Resolves `(host, remote_port)`, tries every resolved address, and returns
+/// a non-blocking [`ConnectedProxySocket`]. Safe to run on a worker thread.
+pub fn connect_proxy_socket(
+    proto: u16,
+    host: &str,
+    remote_port: u16,
+) -> Result<ConnectedProxySocket, u16> {
+    let addrs: Vec<SocketAddr> = (host, remote_port)
+        .to_socket_addrs()
+        .map_err(|_| THINS_ERR_NOT_FOUND)?
+        .collect();
+    if addrs.is_empty() {
+        return Err(THINS_ERR_NOT_FOUND);
+    }
+
+    let socket = match proto {
+        THINS_NET_PROTO_TCP => {
+            let mut connected = None;
+            for addr in addrs {
+                if let Ok(stream) = TcpStream::connect_timeout(&addr, NET_OPEN_CONNECT_TIMEOUT) {
+                    stream
+                        .set_nonblocking(true)
+                        .map_err(|_| THINS_ERR_IO_ERROR)?;
+                    connected = Some(ProxySocket::Tcp(stream));
+                    break;
+                }
+            }
+            connected.ok_or(THINS_ERR_IO_ERROR)?
+        }
+        THINS_NET_PROTO_UDP => {
+            let mut connected = None;
+            for addr in addrs {
+                let bind_addr = if addr.is_ipv4() {
+                    "0.0.0.0:0"
+                } else {
+                    "[::]:0"
+                };
+                if let Ok(udp) = UdpSocket::bind(bind_addr) {
+                    if udp.connect(addr).is_ok() {
+                        udp.set_nonblocking(true).map_err(|_| THINS_ERR_IO_ERROR)?;
+                        connected = Some(ProxySocket::Udp(udp));
+                        break;
+                    }
+                }
+            }
+            connected.ok_or(THINS_ERR_IO_ERROR)?
+        }
+        _ => return Err(THINS_ERR_BAD_PACKET),
+    };
+
+    Ok(ConnectedProxySocket(socket))
+}
+
 struct ProxySocketEntry {
     session_id: u16,
     socket: ProxySocket,
@@ -66,6 +143,28 @@ impl NetProxyManager {
         Err(THINS_ERR_QUOTA_EXCEEDED)
     }
 
+    /// Inserts an already-connected socket produced by [`connect_proxy_socket`],
+    /// enforcing `max_open_sockets`.
+    pub fn insert_connected(
+        &mut self,
+        session_id: u16,
+        socket: ConnectedProxySocket,
+        max_open_sockets: usize,
+    ) -> Result<u16, u16> {
+        if self.open_count_for_session(session_id) >= max_open_sockets {
+            return Err(THINS_ERR_QUOTA_EXCEEDED);
+        }
+        let handle = self.alloc_handle()?;
+        self.handles.insert(
+            handle,
+            ProxySocketEntry {
+                session_id,
+                socket: socket.0,
+            },
+        );
+        Ok(handle)
+    }
+
     /// Opens a non-blocking TCP or connected UDP socket to `(host, remote_port)`
     /// owned by `session_id`, returning its session-scoped handle.
     pub fn open(
@@ -77,68 +176,12 @@ impl NetProxyManager {
         flags: u16,
         max_open_sockets: usize,
     ) -> Result<u16, u16> {
-        if flags != 0
-            || remote_port == 0
-            || host.is_empty()
-            || host.len() > THINS_MAX_HOST_BYTES
-            || host.contains('\0')
-            || (proto != THINS_NET_PROTO_TCP && proto != THINS_NET_PROTO_UDP)
-        {
-            return Err(THINS_ERR_BAD_PACKET);
-        }
-
+        validate_net_open_params(proto, host, remote_port, flags)?;
         if self.open_count_for_session(session_id) >= max_open_sockets {
             return Err(THINS_ERR_QUOTA_EXCEEDED);
         }
-
-        let addrs: Vec<SocketAddr> = (host, remote_port)
-            .to_socket_addrs()
-            .map_err(|_| THINS_ERR_NOT_FOUND)?
-            .collect();
-        if addrs.is_empty() {
-            return Err(THINS_ERR_NOT_FOUND);
-        }
-
-        let socket = match proto {
-            THINS_NET_PROTO_TCP => {
-                let mut connected = None;
-                for addr in addrs {
-                    if let Ok(stream) = TcpStream::connect_timeout(&addr, NET_OPEN_CONNECT_TIMEOUT)
-                    {
-                        stream
-                            .set_nonblocking(true)
-                            .map_err(|_| THINS_ERR_IO_ERROR)?;
-                        connected = Some(ProxySocket::Tcp(stream));
-                        break;
-                    }
-                }
-                connected.ok_or(THINS_ERR_IO_ERROR)?
-            }
-            THINS_NET_PROTO_UDP => {
-                let mut connected = None;
-                for addr in addrs {
-                    let bind_addr = if addr.is_ipv4() {
-                        "0.0.0.0:0"
-                    } else {
-                        "[::]:0"
-                    };
-                    if let Ok(udp) = UdpSocket::bind(bind_addr) {
-                        if udp.connect(addr).is_ok() {
-                            udp.set_nonblocking(true).map_err(|_| THINS_ERR_IO_ERROR)?;
-                            connected = Some(ProxySocket::Udp(udp));
-                            break;
-                        }
-                    }
-                }
-                connected.ok_or(THINS_ERR_IO_ERROR)?
-            }
-            _ => return Err(THINS_ERR_BAD_PACKET),
-        };
-
-        let handle = self.alloc_handle()?;
-        self.handles
-            .insert(handle, ProxySocketEntry { session_id, socket });
-        Ok(handle)
+        let socket = connect_proxy_socket(proto, host, remote_port)?;
+        self.insert_connected(session_id, socket, max_open_sockets)
     }
 
     /// Closes a proxy socket handle owned by `session_id`.
