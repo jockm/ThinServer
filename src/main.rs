@@ -762,14 +762,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sessions = SessionStore::new();
     let fs = ClientFsManager::from_config(&cfg).map_err(|e| format!("fs init err {e}"))?;
     let udp = UdpBridge::bind(&bind_addr)?;
-    let core = Arc::new(Mutex::new(ServerCore::new(
+    let mut server_core = ServerCore::new(
         policy,
         sessions,
         fs,
         udp,
         server_name,
         advertise_port,
-    )));
+    );
+    server_core.git = thinsrv::git::GitJobManager::from_config(&cfg);
+    let core = Arc::new(Mutex::new(server_core));
 
     let _ninep_server = if cfg.ninep.enabled {
         let mut registry = EndpointRegistry::new();

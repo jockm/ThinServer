@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use crate::core::router::ConsoleSessionState;
 use crate::core::router::PacketRouter;
 use crate::fs::sandbox::ClientFsManager;
+use crate::git::GitJobManager;
 use crate::net::proxy::{
     connect_proxy_socket, validate_net_open_params, ConnectedProxySocket, NetProxyManager,
 };
@@ -44,6 +45,7 @@ pub struct ServerCore {
     pub fs: ClientFsManager,
     pub consoles: HashMap<u16, ConsoleSessionState>,
     pub net_proxy: NetProxyManager,
+    pub git: GitJobManager,
     pub udp: UdpBridge,
     pub server_name: String,
     pub advertise_port: u16,
@@ -69,6 +71,7 @@ impl ServerCore {
             fs,
             consoles: HashMap::new(),
             net_proxy: NetProxyManager::new(),
+            git: GitJobManager::new(),
             udp,
             server_name,
             advertise_port,
@@ -94,6 +97,7 @@ impl ServerCore {
             &mut self.consoles,
         )
         .with_net_proxy(&mut self.net_proxy)
+        .with_git(&mut self.git)
     }
 
     /// Handles one inbound datagram: an `ACK` clears a pending retransmission; a
@@ -287,6 +291,32 @@ impl ServerCore {
                 let _ = self.udp.send_datagram(dest, &hdr, &payload, now_ms);
             }
         }
+    }
+
+    /// Sends an arbitrary server-initiated message (e.g. `ITEM_EVT`, `LAYOUT_EVT`,
+    /// `CODE_EVT`, `CODE_STATE`) to a session endpoint.
+    pub fn send_session_msg(
+        &mut self,
+        owner_ip: Ipv4Addr,
+        reply_port: u16,
+        session_id: u16,
+        msg_type: u8,
+        flags: u16,
+        payload: &[u8],
+    ) {
+        let now_ms = self.now_ms();
+        let seq = self.udp.alloc_seq(session_id);
+        let hdr = Header {
+            version: THINS_PROTO_VER,
+            msg_type,
+            flags,
+            session_id,
+            seq,
+            payload_len: payload.len() as u16,
+            status: THINS_OK,
+        };
+        let dest = SocketAddrV4::new(owner_ip, reply_port);
+        let _ = self.udp.send_datagram(dest, &hdr, payload, now_ms);
     }
 }
 
