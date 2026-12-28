@@ -24,6 +24,7 @@ pub fn advertised_capabilities() -> u16 {
         | THINS_CAP_UI_LAYOUT
         | THINS_CAP_CODE
         | THINS_CAP_DOCK
+        | THINS_CAP_ITEMS
 }
 
 pub struct OutboundPacket {
@@ -990,6 +991,64 @@ impl<'a> PacketRouter<'a> {
                     .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
                 let layout = crate::ui::dock::DockLayout::decode(payload)?;
                 sess.set_dock_layout(layout);
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_MENU_SET => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = crate::ui::items::decode_menu_set(payload)?;
+                sess.menus.set(msg);
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_LIST_ROWS => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = crate::ui::items::decode_list_rows(payload)?;
+                let tree = sess.lists.get_or_create(msg.tab_id, msg.elem_id);
+                tree.apply_rows(&msg)?;
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_LIST_REMOVE => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = crate::ui::items::decode_list_remove(payload)?;
+                if let Some(tree) = sess.lists.get_mut(msg.tab_id, msg.elem_id) {
+                    tree.remove_subtrees(&msg.row_ids);
+                }
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_KEYS_SET => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let raw = crate::ui::items::decode_keys_set(payload)?;
+                sess.shortcuts = raw
+                    .into_iter()
+                    .filter(|sc| !crate::ui::items::is_reserved_shortcut(sc))
+                    .collect();
                 Ok(Some(OutboundPacket {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),

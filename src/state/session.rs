@@ -6,6 +6,7 @@ use crate::proto::codec::ElementRecord;
 use crate::proto::constants::*;
 use crate::ui::code_editor::CodeBufferStore;
 use crate::ui::dock::DockLayout;
+use crate::ui::items::{KeyShortcut, ListStore, MenuStore};
 use crate::ui::types::{TabLayoutMode, UiElement, UiEvent, UiTab, UiWindow};
 
 pub const THINS_TAB_FLAG_SELECT_NOW: u16 = 1 << 0;
@@ -47,6 +48,9 @@ pub struct SessionState {
     pub code_buffers: CodeBufferStore,
     pub dock_layout: Option<DockLayout>,
     pub initial_dock_layout: Option<DockLayout>,
+    pub lists: ListStore,
+    pub menus: MenuStore,
+    pub shortcuts: Vec<KeyShortcut>,
 }
 
 impl SessionState {
@@ -88,6 +92,9 @@ impl SessionState {
             code_buffers: CodeBufferStore::new(),
             dock_layout: None,
             initial_dock_layout: None,
+            lists: ListStore::new(),
+            menus: MenuStore::default(),
+            shortcuts: Vec::new(),
         }
     }
 
@@ -144,6 +151,8 @@ impl SessionState {
             return Err(THINS_ERR_BAD_ID);
         }
         self.code_buffers.remove_tab(tab_id);
+        self.lists.remove_tab(tab_id);
+        self.menus.remove_tab(tab_id);
         if self.active_tab_id == Some(tab_id) {
             self.active_tab_id = self.tabs.keys().next().copied();
         }
@@ -193,6 +202,8 @@ impl SessionState {
         tab.elements.clear();
         tab.element_order.clear();
         self.code_buffers.remove_tab(tab_id);
+        self.lists.remove_tab(tab_id);
+        self.menus.remove_tab(tab_id);
         Ok(())
     }
 
@@ -288,6 +299,7 @@ impl SessionState {
         tab.element_order.retain(|id| !elem_ids.contains(id));
         for &eid in elem_ids {
             self.code_buffers.remove_elem(tab_id, eid);
+            self.lists.remove_elem(tab_id, eid);
         }
         Ok(())
     }

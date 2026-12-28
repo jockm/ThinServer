@@ -386,6 +386,63 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         });
         self.last_rect = Some(out.inner_rect);
     }
+
+    fn draw_list(
+        &mut self,
+        tab_id: u16,
+        elem_id: u16,
+        tree: &mut thinsrv::ui::items::ListTree,
+        disabled: bool,
+    ) {
+        let visible = tree.visible_rows();
+        let row_height = self.ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+        let out = egui::ScrollArea::vertical()
+            .id_salt(("list_tree", tab_id, elem_id))
+            .max_height(self.ui.available_height().max(160.0))
+            .show_rows(self.ui, row_height, visible.len(), |ui, range| {
+                for &(row_id, depth) in &visible[range] {
+                    if let Some(row) = tree.rows.get(&row_id) {
+                        let indent = depth as f32 * 14.0;
+                        let icon = match row.icon {
+                            1 => "📄",
+                            2 => "📁",
+                            3 => "✖",
+                            4 => "▲",
+                            5 => "ℹ",
+                            6 => "+",
+                            7 => "~",
+                            8 => "−",
+                            _ => "",
+                        };
+                        let mut text = egui::RichText::new(if icon.is_empty() {
+                            row.text.clone()
+                        } else {
+                            format!("{icon} {}", row.text)
+                        });
+                        if (row.flags & THINS_LIST_ROW_BOLD) != 0 {
+                            text = text.strong();
+                        }
+                        if (row.flags & THINS_LIST_ROW_GREY) != 0 {
+                            text = text.color(ui.visuals().weak_text_color());
+                        }
+                        let selected = tree.selected_row == Some(row_id);
+                        ui.horizontal(|ui| {
+                            if indent > 0.0 {
+                                ui.add_space(indent);
+                            }
+                            let resp = ui.add_enabled(
+                                !disabled,
+                                egui::SelectableLabel::new(selected, text),
+                            );
+                            if resp.clicked() && !disabled {
+                                tree.selected_row = Some(row_id);
+                            }
+                        });
+                    }
+                }
+            });
+        self.last_rect = Some(out.inner_rect);
+    }
 }
 
 fn code_style_color(style: u16, plain: egui::Color32) -> egui::Color32 {

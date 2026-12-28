@@ -1,6 +1,7 @@
 use crate::proto::constants::*;
 use crate::state::session::SessionState;
 use crate::ui::code_editor::CodeBuffer;
+use crate::ui::items::ListTree;
 use crate::ui::types::{ElementKind, LayoutHint, TabLayoutMode, UiElement, UiEvent};
 
 pub trait UiBackend {
@@ -55,6 +56,7 @@ pub trait UiBackend {
     fn apply_accessibility(&mut self, tooltip: &str, alt_text: &str);
     fn set_element_style(&mut self, _readonly: bool, _highlight: bool) {}
     fn draw_code(&mut self, _buf: &mut CodeBuffer, _disabled: bool, _readonly: bool) {}
+    fn draw_list(&mut self, _tab_id: u16, _elem_id: u16, _tree: &mut ListTree, _disabled: bool) {}
 }
 
 /// Default visible pixel height for `THINS_TYPE_LOG` elements.
@@ -69,7 +71,11 @@ pub fn effective_layout_hint(kind: ElementKind, hint: LayoutHint) -> LayoutHint 
     if hint == LayoutHint::Auto
         && matches!(
             kind,
-            ElementKind::Gauge | ElementKind::Divider | ElementKind::Log | ElementKind::Code
+            ElementKind::Gauge
+                | ElementKind::Divider
+                | ElementKind::Log
+                | ElementKind::Code
+                | ElementKind::List
         )
     {
         LayoutHint::FullWidth
@@ -454,6 +460,10 @@ impl UiHost {
                         ElementKind::Code => {
                             let buf = session.code_buffers.get_or_create(active_id, elem.elem_id);
                             backend.draw_code(buf, disabled, readonly);
+                        }
+                        ElementKind::List => {
+                            let tree = session.lists.get_or_create(active_id, elem.elem_id);
+                            backend.draw_list(active_id, elem.elem_id, tree, disabled);
                         }
                     }
 

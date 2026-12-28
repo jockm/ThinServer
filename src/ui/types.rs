@@ -17,6 +17,7 @@ pub enum ElementKind {
     Group,
     Log,
     Code,
+    List,
 }
 
 impl ElementKind {
@@ -34,6 +35,7 @@ impl ElementKind {
             THINS_TYPE_GROUP => Ok(Self::Group),
             THINS_TYPE_LOG => Ok(Self::Log),
             THINS_TYPE_CODE => Ok(Self::Code),
+            THINS_TYPE_LIST => Ok(Self::List),
             _ => Err(THINS_ERR_BAD_PACKET),
         }
     }
@@ -52,6 +54,7 @@ impl ElementKind {
             Self::Group => THINS_TYPE_GROUP,
             Self::Log => THINS_TYPE_LOG,
             Self::Code => THINS_TYPE_CODE,
+            Self::List => THINS_TYPE_LIST,
         }
     }
 }

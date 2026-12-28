@@ -99,6 +99,7 @@ pub const THINS_CAP_CONSOLE: u16 = 1 << 6;
 pub const THINS_CAP_UI_LAYOUT: u16 = 1 << 7;
 pub const THINS_CAP_CODE: u16 = 1 << 8;
 pub const THINS_CAP_DOCK: u16 = 1 << 9;
+pub const THINS_CAP_ITEMS: u16 = 1 << 10;
 
 // Code editor messages (0x25..=0x28 C->S, 0x31/0x35 S->C)
 pub const THINS_MSG_CODE_LOAD: u8 = 0x25;
@@ -109,10 +110,31 @@ pub const THINS_MSG_CODE_STYLE: u8 = 0x29;
 pub const THINS_MSG_CODE_MARK: u8 = 0x2A;
 pub const THINS_MSG_CODE_VIEW: u8 = 0x2B;
 pub const THINS_MSG_LAYOUT_SET: u8 = 0x2C;
+pub const THINS_MSG_MENU_SET: u8 = 0x2D;
+pub const THINS_MSG_LIST_ROWS: u8 = 0x2E;
+pub const THINS_MSG_LIST_REMOVE: u8 = 0x2F;
+pub const THINS_MSG_KEYS_SET: u8 = 0x1B;
 pub const THINS_MSG_CODE_EVT: u8 = 0x31;
 pub const THINS_MSG_CODE_STATE: u8 = 0x32;
 pub const THINS_MSG_LAYOUT_EVT: u8 = 0x33;
+pub const THINS_MSG_ITEM_EVT: u8 = 0x34;
 pub const THINS_MSG_CODE_CHECK_RESP: u8 = 0x35;
+
+pub const THINS_LIST_FLAG_CLEAR_FIRST: u16 = 1 << 0;
+pub const THINS_LIST_ROW_HAS_CHILDREN: u16 = 1 << 0;
+pub const THINS_LIST_ROW_EXPANDED: u16 = 1 << 1;
+pub const THINS_LIST_ROW_BOLD: u16 = 1 << 2;
+pub const THINS_LIST_ROW_GREY: u16 = 1 << 3;
+pub const THINS_LIST_ROW_SELECTED: u16 = 1 << 4;
+pub const THINS_LIST_MAX_ROWS: usize = 4096;
+pub const THINS_LIST_MAX_ROW_TEXT_BYTES: usize = 255;
+
+pub const THINS_ITEM_EVT_MENU: u16 = 1;
+pub const THINS_ITEM_EVT_SELECT: u16 = 2;
+pub const THINS_ITEM_EVT_OPEN: u16 = 3;
+pub const THINS_ITEM_EVT_EXPAND: u16 = 4;
+pub const THINS_ITEM_EVT_COLLAPSE: u16 = 5;
+pub const THINS_ITEM_EVT_MARGIN_CLICK: u16 = 6;
 
 pub const THINS_CODE_VIEW_FLAG_FOCUS: u16 = 1 << 0;
 pub const THINS_CODE_STATE_MIN_INTERVAL_MS: u64 = 100; // <= 10 Hz
@@ -137,6 +159,7 @@ pub const THINS_TYPE_DIVIDER: u16 = 8;
 pub const THINS_TYPE_GROUP: u16 = 9;
 pub const THINS_TYPE_LOG: u16 = 10;
 pub const THINS_TYPE_CODE: u16 = 11;
+pub const THINS_TYPE_LIST: u16 = 12;
 
 // Log operations (aux0 on THINS_TYPE_LOG)
 pub const THINS_LOG_SET: u16 = 0;
@@ -187,6 +210,7 @@ pub const THINS_DOCK_STACK_KEEP_EMPTY: u16 = 1 << 1;
 
 // UI event kinds (additional)
 pub const THINS_EVT_TAB_CLOSE: u16 = 6;
+pub const THINS_EVT_KEY: u16 = 7;
 pub const THINS_EVT_CLICK: u16 = 1;
 pub const THINS_EVT_CHANGE: u16 = 2;
 pub const THINS_EVT_SUBMIT: u16 = 3;
