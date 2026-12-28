@@ -6,7 +6,7 @@
 
 ## Active Step
 - **Phase TS-0 complete (Steps 28, 11–14 done & pushed).**
-- **Phase TS-1 in progress:** Steps **15–17** done (display-list order, layout hints/modes, nested `GROUP` containers); next up Steps **18–19** (contiguous `CHOICE` selection, `READONLY`/`HIGHLIGHT` & log height).
+- **Phase TS-1 in progress:** Steps **15–18** done (`THINS_CAP_UI_LAYOUT` bit 7 advertised); next up Step **19** (`READONLY`/`HIGHLIGHT` & log height).
 
 ## Next Phases (Queued)
 - **Phase TS-1:** Window Layout & Element Semantics (`THINS_CAP_UI_LAYOUT` bit 7) — Steps **15–19**.

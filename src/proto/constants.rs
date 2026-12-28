@@ -96,6 +96,7 @@ pub const THINS_CAP_META: u16 = 1 << 3;
 pub const THINS_CAP_HELLO: u16 = 1 << 4;
 pub const THINS_CAP_NET_PROXY: u16 = 1 << 5;
 pub const THINS_CAP_CONSOLE: u16 = 1 << 6;
+pub const THINS_CAP_UI_LAYOUT: u16 = 1 << 7;
 
 // Toolkit-agnostic UI element types (u16)
 pub const THINS_TYPE_NONE: u16 = 0;

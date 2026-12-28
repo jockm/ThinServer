@@ -184,6 +184,7 @@ impl UiHost {
             };
 
         let mut emitted: Vec<UiEvent> = Vec::new();
+        let mut choice_updates: Vec<(usize, u32)> = Vec::new();
         let mut group_stack: Vec<(TabLayoutMode, u16)> = Vec::new();
 
         // Partition the flat display list at GROUP open/close markers so each
@@ -293,7 +294,7 @@ impl UiHost {
                             {
                                 if !disabled {
                                     let choice_idx = elem.aux1 as u32;
-                                    elem.val = choice_idx;
+                                    choice_updates.push((idx, choice_idx));
                                     emitted.push(UiEvent {
                                         session_id: sid,
                                         tab_id: active_id,
@@ -387,6 +388,26 @@ impl UiHost {
         // Auto-close any groups left open at the end of the display list.
         while group_stack.pop().is_some() {
             backend.draw_group_end();
+        }
+
+        // Apply exclusive CHOICE selection across contiguous CHOICE elements.
+        for (clicked_idx, choice_idx) in choice_updates {
+            let mut j = clicked_idx;
+            loop {
+                if elems[j].kind != ElementKind::Choice {
+                    break;
+                }
+                elems[j].val = choice_idx;
+                if j == 0 {
+                    break;
+                }
+                j -= 1;
+            }
+            let mut k = clicked_idx + 1;
+            while k < elems.len() && elems[k].kind == ElementKind::Choice {
+                elems[k].val = choice_idx;
+                k += 1;
+            }
         }
 
         backend.end_window();

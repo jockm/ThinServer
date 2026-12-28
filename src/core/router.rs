@@ -21,6 +21,7 @@ pub fn advertised_capabilities() -> u16 {
         | THINS_CAP_HELLO
         | THINS_CAP_NET_PROXY
         | THINS_CAP_CONSOLE
+        | THINS_CAP_UI_LAYOUT
 }
 
 pub struct OutboundPacket {

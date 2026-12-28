@@ -24,6 +24,7 @@ fn make_rec(id: u16, kind: u16, text: &str) -> ElementRecord {
 struct RecordingBackend {
     labels: Vec<String>,
     ops: Vec<String>,
+    click_choice_id: Option<u16>,
 }
 
 impl UiBackend for RecordingBackend {
@@ -50,12 +51,16 @@ impl UiBackend for RecordingBackend {
     }
     fn draw_choice(
         &mut self,
-        _eid: u16,
+        eid: u16,
         _text: &str,
         _selected: bool,
         _disabled: bool,
     ) -> Option<bool> {
-        None
+        if self.click_choice_id == Some(eid) {
+            Some(true)
+        } else {
+            None
+        }
     }
     fn draw_gauge(&mut self, _text: &str, _val: u32, _min_v: u32, _max_v: u32) {}
     fn draw_slider(
@@ -311,5 +316,77 @@ fn test_nested_groups_and_auto_close() {
             "label(c)",
             "group_end",
         ]
+    );
+}
+
+#[test]
+fn test_contiguous_choice_selection() {
+    let policy = PolicyGuard::new(PolicyConfig::default());
+    let mut session = SessionState::new(
+        1,
+        Ipv4Addr::LOCALHOST,
+        5000,
+        "ChoiceTest".to_string(),
+        640,
+        480,
+        0,
+    );
+    session
+        .upsert_tab(&policy, 1, "Main".to_string(), 0, TabLayoutMode::Auto, 0)
+        .unwrap();
+
+    let choice = |id: u16, idx: u16, cur: u32, text: &str| ElementRecord {
+        elem_id: id,
+        elem_type: THINS_TYPE_CHOICE,
+        elem_flags: 0,
+        layout_hint: THINS_HINT_AUTO,
+        val: cur,
+        aux0: 0,
+        aux1: idx,
+        text: text.to_string(),
+    };
+
+    session
+        .set_display_list(
+            &policy,
+            1,
+            TabLayoutMode::Auto,
+            0,
+            vec![
+                choice(1, 0, 0, "A"),
+                choice(2, 1, 0, "B"),
+                choice(3, 2, 0, "C"),
+                make_rec(4, THINS_TYPE_LABEL, "separator"),
+                choice(5, 0, 0, "X"),
+                choice(6, 1, 0, "Y"),
+            ],
+        )
+        .unwrap();
+
+    // Clicking the 3rd option (id 3, idx 2) updates val on all 3 in group 1,
+    // emits 1 CHANGE event, and leaves group 2 (ids 5, 6) untouched.
+    let mut b = RecordingBackend {
+        click_choice_id: Some(3),
+        ..Default::default()
+    };
+    UiHost::render_session(&mut b, &mut session);
+
+    let tab = session.tabs.get(&1).unwrap();
+    assert_eq!(tab.elements[&1].val, 2);
+    assert_eq!(tab.elements[&2].val, 2);
+    assert_eq!(tab.elements[&3].val, 2);
+    assert_eq!(tab.elements[&5].val, 0);
+    assert_eq!(tab.elements[&6].val, 0);
+
+    let evt = session.pop_event().expect("expected one CHANGE event");
+    assert_eq!(evt.evt_type, THINS_EVT_CHANGE);
+    assert_eq!(evt.elem_id, 3);
+    assert_eq!(evt.val, 2);
+    assert!(session.pop_event().is_none());
+
+    // THINS_CAP_UI_LAYOUT (bit 7) is advertised.
+    assert_ne!(
+        thinsrv::core::router::advertised_capabilities() & THINS_CAP_UI_LAYOUT,
+        0
     );
 }
