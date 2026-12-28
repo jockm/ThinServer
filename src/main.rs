@@ -756,20 +756,143 @@ fn build_dock_state(
     focused: Option<u16>,
 ) -> egui_dock::DockState<u16> {
     let resolved = layout.resolve(tab_ids, focused);
-    let mut all_tabs = Vec::new();
-    for node in &resolved.nodes {
-        if let thinsrv::ui::dock::DockNode::Stack { tab_ids, .. } = node {
+    let mut cursor = 0usize;
+    let mut state = egui_dock::DockState::new(Vec::new());
+    let root = egui_dock::NodeIndex::root();
+    populate_dock_node(&mut state, root, &resolved.nodes, &mut cursor);
+    if state.main_surface().is_empty() && !tab_ids.is_empty() {
+        return egui_dock::DockState::new(tab_ids.to_vec());
+    }
+    state
+}
+
+fn populate_dock_node(
+    state: &mut egui_dock::DockState<u16>,
+    target: egui_dock::NodeIndex,
+    nodes: &[thinsrv::ui::dock::DockNode],
+    cursor: &mut usize,
+) {
+    let Some(node) = nodes.get(*cursor) else {
+        return;
+    };
+    *cursor += 1;
+    match node {
+        thinsrv::ui::dock::DockNode::Stack { tab_ids, .. } => {
             for &tid in tab_ids {
-                if !all_tabs.contains(&tid) {
-                    all_tabs.push(tid);
+                state.main_surface_mut().push_to_focused_leaf(tid);
+                let _ = target;
+            }
+        }
+        thinsrv::ui::dock::DockNode::Split {
+            horizontal,
+            child_count,
+            ..
+        } => {
+            let count = (*child_count).max(1) as usize;
+            let mut cur_target = target;
+            for i in 0..count {
+                let Some(child) = nodes.get(*cursor).cloned() else {
+                    break;
+                };
+                if i == 0 {
+                    if let thinsrv::ui::dock::DockNode::Stack { tab_ids, .. } = child {
+                        *cursor += 1;
+                        if let egui_dock::Node::Leaf { tabs, .. } =
+                            &mut state.main_surface_mut()[cur_target]
+                        {
+                            tabs.extend(tab_ids);
+                        } else {
+                            let _ = state.main_surface_mut().split_left(cur_target, 0.5, tab_ids);
+                        }
+                    } else {
+                        populate_dock_node(state, cur_target, nodes, cursor);
+                    }
+                } else {
+                    let (share, child_tabs) = match child {
+                        thinsrv::ui::dock::DockNode::Stack {
+                            share, tab_ids, ..
+                        } => {
+                            *cursor += 1;
+                            (share, tab_ids)
+                        }
+                        thinsrv::ui::dock::DockNode::Split { share, .. } => (share, Vec::new()),
+                    };
+                    let frac = (1.0 - (share as f32 / 1000.0)).clamp(0.15, 0.85);
+                    let [left, right] = if *horizontal {
+                        state.main_surface_mut().split_right(cur_target, frac, child_tabs)
+                    } else {
+                        state.main_surface_mut().split_below(cur_target, frac, child_tabs)
+                    };
+                    let _ = left;
+                    if matches!(nodes.get(*cursor), Some(thinsrv::ui::dock::DockNode::Split { .. }))
+                        && !matches!(
+                            nodes.get(cursor.saturating_sub(1)),
+                            Some(thinsrv::ui::dock::DockNode::Stack { .. })
+                        )
+                    {
+                        populate_dock_node(state, right, nodes, cursor);
+                    }
+                    cur_target = right;
                 }
             }
         }
     }
-    if all_tabs.is_empty() {
-        all_tabs = tab_ids.to_vec();
+}
+
+fn dock_state_to_layout(state: &egui_dock::DockState<u16>, layout_no: u16) -> thinsrv::ui::dock::DockLayout {
+    let mut nodes = Vec::new();
+    let tree = state.main_surface();
+    collect_dock_node(tree, egui_dock::NodeIndex::root(), 1000, &mut nodes);
+    thinsrv::ui::dock::DockLayout { layout_no, nodes }
+}
+
+fn collect_dock_node(
+    tree: &egui_dock::Tree<u16>,
+    idx: egui_dock::NodeIndex,
+    share: u16,
+    out: &mut Vec<thinsrv::ui::dock::DockNode>,
+) {
+    let Some(node) = tree.iter().nth(idx.0) else {
+        return;
+    };
+    match node {
+        egui_dock::Node::Horizontal { fraction, .. } => {
+            let left_share = (*fraction * 1000.0).round().clamp(1.0, 999.0) as u16;
+            let right_share = 1000u16.saturating_sub(left_share);
+            out.push(thinsrv::ui::dock::DockNode::Split {
+                horizontal: true,
+                share,
+                child_count: 2,
+            });
+            collect_dock_node(tree, idx.left(), left_share, out);
+            collect_dock_node(tree, idx.right(), right_share, out);
+        }
+        egui_dock::Node::Vertical { fraction, .. } => {
+            let top_share = (*fraction * 1000.0).round().clamp(1.0, 999.0) as u16;
+            let bot_share = 1000u16.saturating_sub(top_share);
+            out.push(thinsrv::ui::dock::DockNode::Split {
+                horizontal: false,
+                share,
+                child_count: 2,
+            });
+            collect_dock_node(tree, idx.left(), top_share, out);
+            collect_dock_node(tree, idx.right(), bot_share, out);
+        }
+        egui_dock::Node::Leaf { tabs, active, .. } => {
+            let shown_tab = tabs
+                .get(active.0)
+                .copied()
+                .or_else(|| tabs.first().copied())
+                .unwrap_or(0);
+            out.push(thinsrv::ui::dock::DockNode::Stack {
+                share,
+                shown_tab,
+                flags: 0,
+                tab_ids: tabs.clone(),
+            });
+        }
+        egui_dock::Node::Empty => {}
     }
-    egui_dock::DockState::new(all_tabs)
 }
 
 struct ThinServerApp {
@@ -914,6 +1037,11 @@ impl eframe::App for ThinServerApp {
                                 let mut viewer = ThinDockViewer { session: sess };
                                 egui_dock::DockArea::new(&mut entry.1)
                                     .show_inside(ui, &mut viewer);
+                                let updated = dock_state_to_layout(&entry.1, layout.layout_no);
+                                if !updated.nodes.is_empty() && updated.nodes != layout.nodes {
+                                    sess.dock_layout = Some(updated.clone());
+                                    sess.pending_layout_event = Some(updated);
+                                }
                             } else {
                                 let mut adapter = EguiBackendAdapter::new(ui);
                                 UiHost::render_session(&mut adapter, sess);

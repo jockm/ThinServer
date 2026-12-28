@@ -40,7 +40,7 @@ Recommended implementation order from the proposals: **28** (small, urgent stand
 | 30 | TS-6 | Wire `GitJobManager` into `ServerCore`/`main.rs`; remove unused `egui_backend.rs` | Live Wiring | 11 | Done |
 | 31 | TS-6 | Wire `KEYS_SET` shortcuts (`THINS_EVT_KEY`) and `MENU_SET` / tab context menus | Live Wiring | 10 | Done |
 | 32 | TS-6 | Wire `draw_list` `ITEM_EVT` (kinds 2–5) and arrow-key expand/collapse/nav | Live Wiring | 10 | Done |
-| 33 | TS-6 | Recursive `egui_dock` split tree build and outbound `LAYOUT_EVT` (`0x33`) | Live Wiring | 9 | Pending |
+| 33 | TS-6 | Recursive `egui_dock` split tree build and outbound `LAYOUT_EVT` (`0x33`) | Live Wiring | 9 | Done |
 | 34 | TS-6 | Interactive `draw_code` editing, `CODE_EVT` (`0x31`), `CODE_STATE` (`0x32`), margin click | Live Wiring | 8 | Pending |
 
 ---
