@@ -102,11 +102,7 @@ impl UiHost {
 
         let (tab_mode, tab_arg0, mut elems): (TabLayoutMode, u16, Vec<UiElement>) =
             match session.tabs.get(&active_id) {
-                Some(tab) => (
-                    tab.layout_mode,
-                    tab.layout_arg0,
-                    tab.elements.values().cloned().collect(),
-                ),
+                Some(tab) => (tab.layout_mode, tab.layout_arg0, tab.ordered_elements()),
                 None => {
                     backend.end_window();
                     return;

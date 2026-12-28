@@ -140,6 +140,7 @@ pub struct UiTab {
     pub layout_mode: TabLayoutMode,
     pub layout_arg0: u16,
     pub elements: BTreeMap<u16, UiElement>,
+    pub element_order: Vec<u16>,
 }
 
 impl UiTab {
@@ -157,7 +158,18 @@ impl UiTab {
             layout_mode,
             layout_arg0,
             elements: BTreeMap::new(),
+            element_order: Vec::new(),
         }
+    }
+
+    pub fn ordered_elements(&self) -> Vec<UiElement> {
+        let mut out = Vec::with_capacity(self.elements.len());
+        for &eid in &self.element_order {
+            if let Some(elem) = self.elements.get(&eid) {
+                out.push(elem.clone());
+            }
+        }
+        out
     }
 }
 

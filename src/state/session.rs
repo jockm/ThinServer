@@ -169,7 +169,11 @@ impl SessionState {
         tab.layout_mode = layout_mode;
         tab.layout_arg0 = layout_arg0;
         tab.elements.clear();
+        tab.element_order.clear();
         for (eid, elem) in parsed {
+            if !tab.elements.contains_key(&eid) {
+                tab.element_order.push(eid);
+            }
             tab.elements.insert(eid, elem);
         }
         Ok(())
@@ -178,6 +182,7 @@ impl SessionState {
     pub fn clear_display_list(&mut self, tab_id: u16) -> Result<(), u16> {
         let tab = self.tab_mut(tab_id)?;
         tab.elements.clear();
+        tab.element_order.clear();
         Ok(())
     }
 
@@ -192,6 +197,7 @@ impl SessionState {
         let exists = tab.elements.contains_key(&elem.elem_id);
         if !exists {
             policy.check_elem_count(tab.elements.len(), 1)?;
+            tab.element_order.push(elem.elem_id);
         }
         let mut elem = elem;
         if elem.kind == crate::ui::types::ElementKind::Log {
@@ -269,6 +275,7 @@ impl SessionState {
         for &eid in elem_ids {
             tab.elements.remove(&eid);
         }
+        tab.element_order.retain(|id| !elem_ids.contains(id));
         Ok(())
     }
 

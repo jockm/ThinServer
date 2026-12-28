@@ -1,0 +1,154 @@
+use std::net::Ipv4Addr;
+
+use thinsrv::policy::guard::{PolicyConfig, PolicyGuard};
+use thinsrv::proto::codec::ElementRecord;
+use thinsrv::proto::constants::*;
+use thinsrv::state::session::SessionState;
+use thinsrv::ui::types::{LayoutHint, TabLayoutMode};
+use thinsrv::ui::ui_host::{UiBackend, UiHost};
+
+fn make_rec(id: u16, kind: u16, text: &str) -> ElementRecord {
+    ElementRecord {
+        elem_id: id,
+        elem_type: kind,
+        elem_flags: 0,
+        layout_hint: THINS_HINT_AUTO,
+        val: 0,
+        aux0: 0,
+        aux1: 0,
+        text: text.to_string(),
+    }
+}
+
+#[derive(Default)]
+struct RecordingBackend {
+    labels: Vec<String>,
+}
+
+impl UiBackend for RecordingBackend {
+    fn begin_window(&mut self, _sid: u16, _title: &str, _w: u16, _h: u16) -> bool {
+        true
+    }
+    fn end_window(&mut self) {}
+    fn tab_button(&mut self, _tid: u16, _title: &str, _active: bool) -> bool {
+        false
+    }
+    fn begin_layout_row(&mut self, _mode: TabLayoutMode, _arg0: u16, _hint: LayoutHint) {}
+    fn end_layout_row(&mut self) {}
+    fn draw_label(&mut self, text: &str, _disabled: bool) {
+        self.labels.push(text.to_string());
+    }
+    fn draw_button(&mut self, _eid: u16, _text: &str, _disabled: bool) -> bool {
+        false
+    }
+    fn draw_toggle(&mut self, _eid: u16, _text: &str, _active: bool, _disabled: bool) -> Option<bool> {
+        None
+    }
+    fn draw_choice(
+        &mut self,
+        _eid: u16,
+        _text: &str,
+        _selected: bool,
+        _disabled: bool,
+    ) -> Option<bool> {
+        None
+    }
+    fn draw_gauge(&mut self, _text: &str, _val: u32, _min_v: u32, _max_v: u32) {}
+    fn draw_slider(
+        &mut self,
+        _eid: u16,
+        _text: &str,
+        _val: u16,
+        _min_v: u16,
+        _max_v: u16,
+        _disabled: bool,
+    ) -> Option<u16> {
+        None
+    }
+    fn draw_input(
+        &mut self,
+        _eid: u16,
+        _text: &mut String,
+        _max_len: u16,
+        _disabled: bool,
+    ) -> (bool, bool) {
+        (false, false)
+    }
+    fn draw_log(&mut self, _eid: u16, _text: &str, _max_h: u16, _min_h: u16) {}
+    fn draw_divider(&mut self) {}
+    fn draw_group_begin(&mut self, _title: &str, _cols: u16) {}
+    fn draw_group_end(&mut self) {}
+    fn apply_accessibility(&mut self, _tooltip: &str, _alt_text: &str) {}
+}
+
+#[test]
+fn test_display_list_element_order() {
+    let policy = PolicyGuard::new(PolicyConfig::default());
+    let mut session = SessionState::new(
+        1,
+        Ipv4Addr::LOCALHOST,
+        5000,
+        "OrderTest".to_string(),
+        640,
+        480,
+        0,
+    );
+    session
+        .upsert_tab(&policy, 1, "Main".to_string(), 0, TabLayoutMode::Auto, 0)
+        .unwrap();
+
+    // DISPLAY_SET [30, 10, 20, 10(dup)] keeps last record for 10 in slot 1.
+    session
+        .set_display_list(
+            &policy,
+            1,
+            TabLayoutMode::Auto,
+            0,
+            vec![
+                make_rec(30, THINS_TYPE_LABEL, "thirty"),
+                make_rec(10, THINS_TYPE_LABEL, "ten-old"),
+                make_rec(20, THINS_TYPE_LABEL, "twenty"),
+                make_rec(10, THINS_TYPE_LABEL, "ten-new"),
+            ],
+        )
+        .unwrap();
+
+    let mut b = RecordingBackend::default();
+    UiHost::render_session(&mut b, &mut session);
+    assert_eq!(b.labels, vec!["thirty", "ten-new", "twenty"]);
+
+    // ELEM_UPSERT on existing id preserves slot.
+    session
+        .upsert_element(&policy, 1, make_rec(10, THINS_TYPE_LABEL, "ten-upserted"))
+        .unwrap();
+    // ELEM_UPSERT on new id appends.
+    session
+        .upsert_element(&policy, 1, make_rec(40, THINS_TYPE_LABEL, "forty"))
+        .unwrap();
+    // ELEM_UPDATE never moves.
+    session
+        .update_element(
+            1,
+            30,
+            THINS_ELEM_UPD_TEXT,
+            0,
+            0,
+            0,
+            0,
+            Some("thirty-upd".to_string()),
+        )
+        .unwrap();
+
+    let mut b2 = RecordingBackend::default();
+    UiHost::render_session(&mut b2, &mut session);
+    assert_eq!(
+        b2.labels,
+        vec!["thirty-upd", "ten-upserted", "twenty", "forty"]
+    );
+
+    // ELEM_DELETE removes from order.
+    session.delete_elements(1, &[10]).unwrap();
+    let mut b3 = RecordingBackend::default();
+    UiHost::render_session(&mut b3, &mut session);
+    assert_eq!(b3.labels, vec!["thirty-upd", "twenty", "forty"]);
+}
