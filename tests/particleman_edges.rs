@@ -593,3 +593,43 @@ fn test_recent_window_is_bounded() {
         InboundCheck::Duplicate(_)
     ));
 }
+
+#[test]
+fn test_ack_req_failure_sends_only_error() {
+    let allowed = Ipv4Addr::new(127, 0, 0, 1);
+    let mut cfg = PolicyConfig::default();
+    cfg.enforce_allowlist = true;
+    cfg.allowed_ips.insert(allowed);
+    let mut policy = PolicyGuard::new(cfg);
+    let mut sessions = SessionStore::new();
+    let root = unique_temp_dir("ack_req_error");
+    let mut server_cfg = ServerConfig::default();
+    server_cfg.default_root_dir = root.clone();
+    server_cfg.clients[0].root_dir = Some(root.clone());
+    let mut fs_mgr = ClientFsManager::from_config(&server_cfg).unwrap();
+    let src = SocketAddrV4::new(allowed, 5000);
+    let mut consoles: HashMap<u16, ConsoleSessionState> = HashMap::new();
+    let mut router = PacketRouter::new(&mut policy, &mut sessions, &mut fs_mgr, &mut consoles);
+
+    let open = session_open_payload();
+    let (h, _) = send(&mut router, src, THINS_MSG_SESSION_OPEN, 3, 1, &open);
+    assert_eq!(h.msg_type, THINS_MSG_SESSION_OPEN_RESP);
+
+    // Deleting a non-existent file with ACK_REQ must return ONLY ERROR, never ACK.
+    let hdr = Header {
+        version: THINS_PROTO_VER,
+        msg_type: THINS_MSG_FILE_DELETE,
+        flags: THINS_FLAG_ACK_REQ,
+        session_id: 3,
+        seq: 2,
+        payload_len: 0,
+        status: 0,
+    };
+    let raw = hdr.encode(&path_payload(0, b"does_not_exist.txt")).unwrap();
+    let out = router.handle_datagram(src, &raw, 100);
+    assert_eq!(out.len(), 1, "expected only ERROR reply");
+    assert_eq!(out[0].header.msg_type, THINS_MSG_ERROR);
+    assert_eq!(out[0].header.status, THINS_ERR_NOT_FOUND);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

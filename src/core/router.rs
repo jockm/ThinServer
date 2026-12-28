@@ -221,13 +221,20 @@ impl<'a> PacketRouter<'a> {
             return out;
         }
 
-        if (hdr.flags & THINS_FLAG_ACK_REQ) != 0 && hdr.msg_type != THINS_MSG_SESSION_OPEN {
-            out.push(Self::make_ack(src, &hdr));
-        }
+        let ack_req = (hdr.flags & THINS_FLAG_ACK_REQ) != 0 && hdr.msg_type != THINS_MSG_SESSION_OPEN;
 
         match self.dispatch(src, &hdr, payload, now_ms) {
-            Ok(Some(reply)) => out.push(reply),
-            Ok(None) => {}
+            Ok(Some(reply)) => {
+                if ack_req && reply.header.msg_type != THINS_MSG_ACK {
+                    out.push(Self::make_ack(src, &hdr));
+                }
+                out.push(reply);
+            }
+            Ok(None) => {
+                if ack_req {
+                    out.push(Self::make_ack(src, &hdr));
+                }
+            }
             Err(err_code) => out.push(Self::make_error_reply(src, &hdr, err_code)),
         }
 
