@@ -36,7 +36,7 @@ Recommended implementation order from the proposals: **28** (small, urgent stand
 | 25 | TS-4 | Tree/list element with levels (`THINS_TYPE_LIST`), 4,096 rows, lazy children | ParticleBuilder §7 | 10 | Done |
 | 24 | TS-4 | Context menus (`MENU_SET`, `ITEM_EVT`) + built-in tab layout/reset menus | ParticleBuilder §6 | 10 | Done |
 | 26 | TS-4 | Session keyboard shortcuts (`KEYS_SET`, `THINS_EVT_KEY`) | ParticleBuilder §8 | 10 | Done |
-| 29 | TS-5 | Host-side git operations (ParticleMan, off by default, opt-in per client) | ParticleBuilder §11 | 11 | Pending |
+| 29 | TS-5 | Host-side git operations (ParticleMan, off by default, opt-in per client) | ParticleBuilder §11 | 11 | Done |
 
 ---
 

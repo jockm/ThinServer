@@ -1,8 +1,9 @@
 use std::collections::HashMap;
-use std::net::SocketAddrV4;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::fs::sandbox::ClientFsManager;
+use crate::git::GitJobManager;
 use crate::net::proxy::{NetProxyManager, THINS_NET_MAX_IO_BYTES};
 use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::{
@@ -48,6 +49,7 @@ pub struct PacketRouter<'a> {
     pub advertise_port: u16,
     pub consoles: &'a mut HashMap<u16, ConsoleSessionState>,
     pub net_proxy: Option<&'a mut NetProxyManager>,
+    pub git: Option<&'a mut GitJobManager>,
 }
 
 impl<'a> PacketRouter<'a> {
@@ -65,6 +67,7 @@ impl<'a> PacketRouter<'a> {
             advertise_port: 9000,
             consoles,
             net_proxy: None,
+            git: None,
         }
     }
 
@@ -84,6 +87,7 @@ impl<'a> PacketRouter<'a> {
             advertise_port,
             consoles,
             net_proxy: None,
+            git: None,
         }
     }
 
@@ -92,11 +96,27 @@ impl<'a> PacketRouter<'a> {
         self
     }
 
+    pub fn with_git(mut self, git: &'a mut GitJobManager) -> Self {
+        self.git = Some(git);
+        self
+    }
+
+    fn caps_for_ip(&self, ip: Ipv4Addr) -> u16 {
+        let mut caps = advertised_capabilities();
+        if self.git.as_ref().is_some_and(|g| g.client_has_git(ip)) {
+            caps |= THINS_CAP_GIT;
+        }
+        caps
+    }
+
     pub fn prune_expired_sessions(&mut self, now_ms: u64) {
         let expired = self.policy.prune_expired(now_ms);
         for &sid in &expired {
             self.fs.close_all_for_session_everywhere(sid);
             self.consoles.remove(&sid);
+            if let Some(g) = self.git.as_deref_mut() {
+                g.close_all_for_session(sid);
+            }
             if let Some(np) = self.net_proxy.as_deref_mut() {
                 np.close_all_for_session(sid);
             }
@@ -259,7 +279,7 @@ impl<'a> PacketRouter<'a> {
             THINS_MSG_SERVER_HELLO => {
                 let resp_payload = encode_server_hello_resp(&ServerHelloResp {
                     proto_ver: THINS_PROTO_VER as u16,
-                    capabilities: advertised_capabilities(),
+                    capabilities: self.caps_for_ip(ip),
                     port: self.advertise_port,
                     server_name: self.server_name.to_string(),
                 })?;
@@ -329,7 +349,7 @@ impl<'a> PacketRouter<'a> {
                 w.write_u16(self.policy.config.max_tabs_per_session as u16);
                 w.write_u16(self.policy.config.max_elems_per_tab as u16);
                 w.write_u16(1u16);
-                w.write_u16(advertised_capabilities());
+                w.write_u16(self.caps_for_ip(ip));
 
                 Ok(Some(OutboundPacket {
                     dest: src,
@@ -1049,6 +1069,104 @@ impl<'a> PacketRouter<'a> {
                     .into_iter()
                     .filter(|sc| !crate::ui::items::is_reserved_shortcut(sc))
                     .collect();
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_GIT_OPEN => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let op = c.read_u16()?;
+                let flags = c.read_u16()?;
+                let proj_len = c.read_u16()? as usize;
+                let project = c.read_padded_string(proj_len, THINS_MAX_PATH_BYTES)?;
+                let git = self.git.as_deref_mut().ok_or(THINS_ERR_ACCESS_DENIED)?;
+                let job_id = git.open(ip, hdr.session_id, &project, op, flags)?;
+                let mut w = Writer::new(4);
+                w.write_u16(job_id);
+                w.write_u16(0);
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_GIT_OPEN_RESP, THINS_OK, 0),
+                    payload: w.into_bytes(),
+                }))
+            }
+
+            THINS_MSG_GIT_WRITE => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let job_id = c.read_u16()?;
+                let len = c.read_u16()? as usize;
+                let data = c.read_padded_bytes(len)?;
+                let git = self.git.as_deref_mut().ok_or(THINS_ERR_ACCESS_DENIED)?;
+                git.write(hdr.session_id, job_id, data)?;
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_GIT_RUN => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let job_id = c.read_u16()?;
+                let git = self.git.as_deref_mut().ok_or(THINS_ERR_ACCESS_DENIED)?;
+                git.run(hdr.session_id, job_id)?;
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_GIT_READ => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let job_id = c.read_u16()?;
+                let max_bytes = c.read_u16()?;
+                let offset = c.read_u32_words()?;
+                let git = self.git.as_deref().ok_or(THINS_ERR_ACCESS_DENIED)?;
+                let res = git.read(hdr.session_id, job_id, offset, max_bytes)?;
+                let mut w = Writer::new(12 + res.data.len() + 2);
+                w.write_u16(job_id);
+                w.write_u16(res.state);
+                w.write_u32_words(res.exit_code as u32);
+                w.write_u32_words(offset);
+                w.write_u16(res.data.len() as u16);
+                w.write_u16(0);
+                w.write_padded_bytes(&res.data);
+                let mut reply_hdr =
+                    Self::make_reply_header(hdr, THINS_MSG_GIT_READ_RESP, THINS_OK, 0);
+                if res.eof {
+                    reply_hdr.flags |= THINS_FLAG_EOF;
+                }
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: reply_hdr,
+                    payload: w.into_bytes(),
+                }))
+            }
+
+            THINS_MSG_GIT_CLOSE => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let mut c = Cursor::new(payload);
+                let job_id = c.read_u16()?;
+                let git = self.git.as_deref_mut().ok_or(THINS_ERR_ACCESS_DENIED)?;
+                git.close(hdr.session_id, job_id)?;
                 Ok(Some(OutboundPacket {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),

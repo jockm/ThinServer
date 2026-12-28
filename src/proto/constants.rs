@@ -88,7 +88,39 @@ pub const THINS_MSG_CONSOLE_DETACH: u8 = 0x81;
 pub const THINS_MSG_CONSOLE_TX: u8 = 0x82;
 pub const THINS_MSG_CONSOLE_RX: u8 = 0x83;
 
-// Capabilities (SESSION_OPEN_RESP, SERVER_HELLO_RESP)
+// Host-side git messages (0x90..=0x96, THINS_CAP_GIT)
+pub const THINS_MSG_GIT_OPEN: u8 = 0x90;
+pub const THINS_MSG_GIT_OPEN_RESP: u8 = 0x91;
+pub const THINS_MSG_GIT_WRITE: u8 = 0x92;
+pub const THINS_MSG_GIT_RUN: u8 = 0x93;
+pub const THINS_MSG_GIT_READ: u8 = 0x94;
+pub const THINS_MSG_GIT_READ_RESP: u8 = 0x95;
+pub const THINS_MSG_GIT_CLOSE: u8 = 0x96;
+
+pub const THINS_GIT_OP_STATUS: u16 = 1;
+pub const THINS_GIT_OP_DIFF: u16 = 2;
+pub const THINS_GIT_OP_LOG: u16 = 3;
+pub const THINS_GIT_OP_SHOW: u16 = 4;
+pub const THINS_GIT_OP_BRANCHES: u16 = 5;
+pub const THINS_GIT_OP_STAGE: u16 = 6;
+pub const THINS_GIT_OP_UNSTAGE: u16 = 7;
+pub const THINS_GIT_OP_COMMIT: u16 = 8;
+pub const THINS_GIT_OP_SWITCH: u16 = 9;
+pub const THINS_GIT_OP_DISCARD: u16 = 10;
+pub const THINS_GIT_OP_PULL: u16 = 11;
+pub const THINS_GIT_OP_PUSH: u16 = 12;
+
+pub const THINS_GIT_FLAG_STAGED: u16 = 1 << 0;
+pub const THINS_GIT_FLAG_CREATE: u16 = 1 << 0;
+
+pub const THINS_GIT_STATE_RUNNING: u16 = 1;
+pub const THINS_GIT_STATE_ENDED: u16 = 2;
+pub const THINS_GIT_STATE_LIMIT: u16 = 3;
+
+pub const THINS_GIT_MAX_JOBS_PER_SESSION: usize = 4;
+pub const THINS_GIT_TIMEOUT_MS: u64 = 120_000;
+pub const THINS_GIT_MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+pub const THINS_GIT_MAX_READ_BYTES: usize = 960;
 pub const THINS_CAP_FILE_OPS: u16 = 1 << 0;
 pub const THINS_CAP_TIME: u16 = 1 << 1;
 pub const THINS_CAP_LONG_NAMES: u16 = 1 << 2;
@@ -100,6 +132,7 @@ pub const THINS_CAP_UI_LAYOUT: u16 = 1 << 7;
 pub const THINS_CAP_CODE: u16 = 1 << 8;
 pub const THINS_CAP_DOCK: u16 = 1 << 9;
 pub const THINS_CAP_ITEMS: u16 = 1 << 10;
+pub const THINS_CAP_GIT: u16 = 1 << 11;
 
 // Code editor messages (0x25..=0x28 C->S, 0x31/0x35 S->C)
 pub const THINS_MSG_CODE_LOAD: u8 = 0x25;

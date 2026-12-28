@@ -1,6 +1,7 @@
 pub mod config;
 pub mod core;
 pub mod fs;
+pub mod git;
 pub mod net;
 pub mod ninep;
 pub mod policy;

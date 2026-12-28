@@ -71,6 +71,22 @@ impl Default for NinePConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct GitProjectConfig {
+    pub project: String,
+    pub allow: Vec<String>,
+}
+
+impl Default for GitProjectConfig {
+    fn default() -> Self {
+        Self {
+            project: String::new(),
+            allow: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct ClientEntryConfig {
@@ -78,6 +94,7 @@ pub struct ClientEntryConfig {
     pub root_dir: Option<PathBuf>,
     pub read_only: Option<bool>,
     pub max_sessions: Option<usize>,
+    pub git: Vec<GitProjectConfig>,
 }
 
 impl Default for ClientEntryConfig {
@@ -87,6 +104,7 @@ impl Default for ClientEntryConfig {
             root_dir: None,
             read_only: None,
             max_sessions: None,
+            git: Vec::new(),
         }
     }
 }
@@ -133,6 +151,7 @@ impl Default for ServerConfig {
                 root_dir: None,
                 read_only: None,
                 max_sessions: None,
+                git: Vec::new(),
             }],
         }
     }
