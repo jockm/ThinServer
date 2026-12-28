@@ -53,6 +53,80 @@ pub trait UiBackend {
 
 pub struct UiHost;
 
+/// Returns the effective layout hint for an element. Under `AUTO`, gauges,
+/// dividers, and logs default to `FULL_WIDTH`.
+pub fn effective_layout_hint(kind: ElementKind, hint: LayoutHint) -> LayoutHint {
+    if hint == LayoutHint::Auto
+        && matches!(kind, ElementKind::Gauge | ElementKind::Divider | ElementKind::Log)
+    {
+        LayoutHint::FullWidth
+    } else {
+        hint
+    }
+}
+
+/// Groups visible elements into rows according to `mode` and `arg0`.
+/// Each entry contains `(row_hint, element_indices)`.
+pub fn plan_layout_rows(
+    mode: TabLayoutMode,
+    arg0: u16,
+    elems: &[UiElement],
+) -> Vec<(LayoutHint, Vec<usize>)> {
+    let mut rows: Vec<(LayoutHint, Vec<usize>)> = Vec::new();
+    let max_cols = arg0.max(1) as usize;
+
+    for (idx, elem) in elems.iter().enumerate() {
+        if elem.is_hidden() {
+            continue;
+        }
+        let hint = effective_layout_hint(elem.kind, elem.layout_hint);
+
+        if elem.kind == ElementKind::Group {
+            rows.push((LayoutHint::FullWidth, vec![idx]));
+            continue;
+        }
+
+        match mode {
+            TabLayoutMode::Rows => {
+                rows.push((LayoutHint::FullWidth, vec![idx]));
+            }
+            TabLayoutMode::Cols => match hint {
+                LayoutHint::FullWidth => rows.push((LayoutHint::FullWidth, vec![idx])),
+                LayoutHint::NewRow => rows.push((LayoutHint::NewRow, vec![idx])),
+                LayoutHint::Auto | LayoutHint::Compact => {
+                    let can_append = rows.last().is_some_and(|(row_hint, items)| {
+                        *row_hint != LayoutHint::FullWidth
+                            && items.len() < max_cols
+                            && elems[items[0]].kind != ElementKind::Group
+                    });
+                    if can_append {
+                        rows.last_mut().unwrap().1.push(idx);
+                    } else {
+                        rows.push((hint, vec![idx]));
+                    }
+                }
+            },
+            TabLayoutMode::Auto => match hint {
+                LayoutHint::FullWidth => rows.push((LayoutHint::FullWidth, vec![idx])),
+                LayoutHint::NewRow => rows.push((LayoutHint::NewRow, vec![idx])),
+                LayoutHint::Auto | LayoutHint::Compact => {
+                    let can_append = rows.last().is_some_and(|(row_hint, items)| {
+                        *row_hint != LayoutHint::FullWidth
+                            && elems[items[0]].kind != ElementKind::Group
+                    });
+                    if can_append {
+                        rows.last_mut().unwrap().1.push(idx);
+                    } else {
+                        rows.push((hint, vec![idx]));
+                    }
+                }
+            },
+        }
+    }
+
+    rows
+}
+
 impl UiHost {
     pub fn render_session<B: UiBackend>(backend: &mut B, session: &mut SessionState) {
         let sid = session.session_id;
@@ -110,172 +184,168 @@ impl UiHost {
             };
 
         let mut emitted: Vec<UiEvent> = Vec::new();
-        let mut updated_elems: Vec<UiElement> = Vec::new();
+        let rows = plan_layout_rows(tab_mode, tab_arg0, &elems);
 
-        for elem in &mut elems {
-            if elem.is_hidden() {
-                updated_elems.push(elem.clone());
-                continue;
-            }
+        for (row_hint, indices) in rows {
+            backend.begin_layout_row(tab_mode, tab_arg0, row_hint);
+            for idx in indices {
+                let elem = &mut elems[idx];
+                let disabled = elem.is_disabled();
 
-            let disabled = elem.is_disabled();
-            backend.begin_layout_row(tab_mode, tab_arg0, elem.layout_hint);
-
-            match elem.kind {
-                ElementKind::None => {}
-                ElementKind::Label => {
-                    let shown = if elem.text.is_empty() && !elem.alt_text.is_empty() {
-                        elem.alt_text.as_str()
-                    } else {
-                        elem.text.as_str()
-                    };
-                    backend.draw_label(shown, disabled);
-                }
-                ElementKind::Button => {
-                    let shown = if elem.text.is_empty() && !elem.alt_text.is_empty() {
-                        elem.alt_text.as_str()
-                    } else {
-                        elem.text.as_str()
-                    };
-                    if backend.draw_button(elem.elem_id, shown, disabled) && !disabled {
-                        emitted.push(UiEvent {
-                            session_id: sid,
-                            tab_id: active_id,
-                            elem_id: elem.elem_id,
-                            evt_type: THINS_EVT_CLICK,
-                            val: elem.val,
-                            text: String::new(),
-                        });
+                match elem.kind {
+                    ElementKind::None => {}
+                    ElementKind::Label => {
+                        let shown = if elem.text.is_empty() && !elem.alt_text.is_empty() {
+                            elem.alt_text.as_str()
+                        } else {
+                            elem.text.as_str()
+                        };
+                        backend.draw_label(shown, disabled);
                     }
-                }
-                ElementKind::Toggle => {
-                    let cur = elem.val != 0;
-                    if let Some(next_val) =
-                        backend.draw_toggle(elem.elem_id, &elem.text, cur, disabled)
-                    {
+                    ElementKind::Button => {
+                        let shown = if elem.text.is_empty() && !elem.alt_text.is_empty() {
+                            elem.alt_text.as_str()
+                        } else {
+                            elem.text.as_str()
+                        };
+                        if backend.draw_button(elem.elem_id, shown, disabled) && !disabled {
+                            emitted.push(UiEvent {
+                                session_id: sid,
+                                tab_id: active_id,
+                                elem_id: elem.elem_id,
+                                evt_type: THINS_EVT_CLICK,
+                                val: elem.val,
+                                text: String::new(),
+                            });
+                        }
+                    }
+                    ElementKind::Toggle => {
+                        let cur = elem.val != 0;
+                        if let Some(next_val) =
+                            backend.draw_toggle(elem.elem_id, &elem.text, cur, disabled)
+                        {
+                            if !disabled {
+                                let v = if next_val { 1u32 } else { 0u32 };
+                                elem.val = v;
+                                emitted.push(UiEvent {
+                                    session_id: sid,
+                                    tab_id: active_id,
+                                    elem_id: elem.elem_id,
+                                    evt_type: THINS_EVT_CHANGE,
+                                    val: v,
+                                    text: String::new(),
+                                });
+                            }
+                        }
+                    }
+                    ElementKind::Choice => {
+                        let selected = (elem.aux1 as u32) == elem.val;
+                        if let Some(true) =
+                            backend.draw_choice(elem.elem_id, &elem.text, selected, disabled)
+                        {
+                            if !disabled {
+                                let choice_idx = elem.aux1 as u32;
+                                elem.val = choice_idx;
+                                emitted.push(UiEvent {
+                                    session_id: sid,
+                                    tab_id: active_id,
+                                    elem_id: elem.elem_id,
+                                    evt_type: THINS_EVT_CHANGE,
+                                    val: choice_idx,
+                                    text: String::new(),
+                                });
+                            }
+                        }
+                    }
+                    ElementKind::Gauge => {
+                        let min_v = elem.aux0 as u32;
+                        let max_v = elem.aux1 as u32;
+                        backend.draw_gauge(&elem.text, elem.val, min_v, max_v);
+                    }
+                    ElementKind::Slider => {
+                        let cur_v = (elem.val & 0xFFFF) as u16;
+                        let min_v = elem.aux0;
+                        let max_v = elem.aux1;
+                        if let Some(next_v) = backend.draw_slider(
+                            elem.elem_id,
+                            &elem.text,
+                            cur_v,
+                            min_v,
+                            max_v,
+                            disabled,
+                        ) {
+                            if !disabled && next_v != cur_v {
+                                elem.val = next_v as u32;
+                                emitted.push(UiEvent {
+                                    session_id: sid,
+                                    tab_id: active_id,
+                                    elem_id: elem.elem_id,
+                                    evt_type: THINS_EVT_CHANGE,
+                                    val: next_v as u32,
+                                    text: String::new(),
+                                });
+                            }
+                        }
+                    }
+                    ElementKind::Input => {
+                        let max_len = if elem.aux1 == 0 {
+                            THINS_MAX_TEXT_BYTES as u16
+                        } else {
+                            elem.aux1
+                        };
+                        let (changed, submitted) =
+                            backend.draw_input(elem.elem_id, &mut elem.text, max_len, disabled);
                         if !disabled {
-                            let v = if next_val { 1u32 } else { 0u32 };
-                            elem.val = v;
-                            emitted.push(UiEvent {
-                                session_id: sid,
-                                tab_id: active_id,
-                                elem_id: elem.elem_id,
-                                evt_type: THINS_EVT_CHANGE,
-                                val: v,
-                                text: String::new(),
-                            });
+                            if changed {
+                                emitted.push(UiEvent {
+                                    session_id: sid,
+                                    tab_id: active_id,
+                                    elem_id: elem.elem_id,
+                                    evt_type: THINS_EVT_CHANGE,
+                                    val: 0,
+                                    text: elem.text.clone(),
+                                });
+                            }
+                            if submitted {
+                                emitted.push(UiEvent {
+                                    session_id: sid,
+                                    tab_id: active_id,
+                                    elem_id: elem.elem_id,
+                                    evt_type: THINS_EVT_SUBMIT,
+                                    val: 0,
+                                    text: elem.text.clone(),
+                                });
+                            }
+                        }
+                    }
+                    ElementKind::Log => {
+                        let min_h = (elem.val & 0xFFFF) as u16;
+                        let max_h = if elem.aux1 == 0 { 220 } else { elem.aux1 };
+                        backend.draw_log(elem.elem_id, &elem.text, max_h, min_h);
+                    }
+                    ElementKind::Divider => {
+                        backend.draw_divider();
+                    }
+                    ElementKind::Group => {
+                        if elem.val != 0 {
+                            backend.draw_group_begin(&elem.text, elem.aux0);
+                        } else {
+                            backend.draw_group_end();
                         }
                     }
                 }
-                ElementKind::Choice => {
-                    let selected = (elem.aux1 as u32) == elem.val;
-                    if let Some(true) =
-                        backend.draw_choice(elem.elem_id, &elem.text, selected, disabled)
-                    {
-                        if !disabled {
-                            let choice_idx = elem.aux1 as u32;
-                            elem.val = choice_idx;
-                            emitted.push(UiEvent {
-                                session_id: sid,
-                                tab_id: active_id,
-                                elem_id: elem.elem_id,
-                                evt_type: THINS_EVT_CHANGE,
-                                val: choice_idx,
-                                text: String::new(),
-                            });
-                        }
-                    }
-                }
-                ElementKind::Gauge => {
-                    let min_v = elem.aux0 as u32;
-                    let max_v = elem.aux1 as u32;
-                    backend.draw_gauge(&elem.text, elem.val, min_v, max_v);
-                }
-                ElementKind::Slider => {
-                    let cur_v = (elem.val & 0xFFFF) as u16;
-                    let min_v = elem.aux0;
-                    let max_v = elem.aux1;
-                    if let Some(next_v) = backend.draw_slider(
-                        elem.elem_id,
-                        &elem.text,
-                        cur_v,
-                        min_v,
-                        max_v,
-                        disabled,
-                    ) {
-                        if !disabled && next_v != cur_v {
-                            elem.val = next_v as u32;
-                            emitted.push(UiEvent {
-                                session_id: sid,
-                                tab_id: active_id,
-                                elem_id: elem.elem_id,
-                                evt_type: THINS_EVT_CHANGE,
-                                val: next_v as u32,
-                                text: String::new(),
-                            });
-                        }
-                    }
-                }
-                ElementKind::Input => {
-                    let max_len = if elem.aux1 == 0 {
-                        THINS_MAX_TEXT_BYTES as u16
-                    } else {
-                        elem.aux1
-                    };
-                    let (changed, submitted) =
-                        backend.draw_input(elem.elem_id, &mut elem.text, max_len, disabled);
-                    if !disabled {
-                        if changed {
-                            emitted.push(UiEvent {
-                                session_id: sid,
-                                tab_id: active_id,
-                                elem_id: elem.elem_id,
-                                evt_type: THINS_EVT_CHANGE,
-                                val: 0,
-                                text: elem.text.clone(),
-                            });
-                        }
-                        if submitted {
-                            emitted.push(UiEvent {
-                                session_id: sid,
-                                tab_id: active_id,
-                                elem_id: elem.elem_id,
-                                evt_type: THINS_EVT_SUBMIT,
-                                val: 0,
-                                text: elem.text.clone(),
-                            });
-                        }
-                    }
-                }
-                ElementKind::Log => {
-                    let min_h = (elem.val & 0xFFFF) as u16;
-                    let max_h = if elem.aux1 == 0 { 220 } else { elem.aux1 };
-                    backend.draw_log(elem.elem_id, &elem.text, max_h, min_h);
-                }
-                ElementKind::Divider => {
-                    backend.draw_divider();
-                }
-                ElementKind::Group => {
-                    if elem.val != 0 {
-                        backend.draw_group_begin(&elem.text, elem.aux0);
-                    } else {
-                        backend.draw_group_end();
-                    }
+
+                if !elem.tooltip.is_empty() || !elem.alt_text.is_empty() {
+                    backend.apply_accessibility(&elem.tooltip, &elem.alt_text);
                 }
             }
-
-            if !elem.tooltip.is_empty() || !elem.alt_text.is_empty() {
-                backend.apply_accessibility(&elem.tooltip, &elem.alt_text);
-            }
-
             backend.end_layout_row();
-            updated_elems.push(elem.clone());
         }
 
         backend.end_window();
 
         if let Some(tab) = session.tabs.get_mut(&active_id) {
-            for e in updated_elems {
+            for e in elems {
                 tab.elements.insert(e.elem_id, e);
             }
         }

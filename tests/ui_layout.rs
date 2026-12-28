@@ -4,8 +4,8 @@ use thinsrv::policy::guard::{PolicyConfig, PolicyGuard};
 use thinsrv::proto::codec::ElementRecord;
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionState;
-use thinsrv::ui::types::{LayoutHint, TabLayoutMode};
-use thinsrv::ui::ui_host::{UiBackend, UiHost};
+use thinsrv::ui::types::{ElementKind, LayoutHint, TabLayoutMode, UiElement};
+use thinsrv::ui::ui_host::{effective_layout_hint, plan_layout_rows, UiBackend, UiHost};
 
 fn make_rec(id: u16, kind: u16, text: &str) -> ElementRecord {
     ElementRecord {
@@ -151,4 +151,82 @@ fn test_display_list_element_order() {
     let mut b3 = RecordingBackend::default();
     UiHost::render_session(&mut b3, &mut session);
     assert_eq!(b3.labels, vec!["thirty-upd", "twenty", "forty"]);
+}
+
+fn make_elem(id: u16, kind: ElementKind, hint: LayoutHint) -> UiElement {
+    UiElement {
+        elem_id: id,
+        kind,
+        flags: 0,
+        layout_hint: hint,
+        val: 0,
+        aux0: 0,
+        aux1: 0,
+        text: format!("e{id}"),
+        tooltip: String::new(),
+        alt_text: String::new(),
+    }
+}
+
+#[test]
+fn test_layout_hints_and_modes() {
+    assert_eq!(
+        effective_layout_hint(ElementKind::Gauge, LayoutHint::Auto),
+        LayoutHint::FullWidth
+    );
+    assert_eq!(
+        effective_layout_hint(ElementKind::Divider, LayoutHint::Auto),
+        LayoutHint::FullWidth
+    );
+    assert_eq!(
+        effective_layout_hint(ElementKind::Log, LayoutHint::Auto),
+        LayoutHint::FullWidth
+    );
+    assert_eq!(
+        effective_layout_hint(ElementKind::Button, LayoutHint::Auto),
+        LayoutHint::Auto
+    );
+
+    // AUTO: NEW_ROW, AUTO, AUTO share a row; FULL_WIDTH breaks to next row; Gauge breaks too.
+    let elems = vec![
+        make_elem(1, ElementKind::Button, LayoutHint::NewRow),
+        make_elem(2, ElementKind::Button, LayoutHint::Auto),
+        make_elem(3, ElementKind::Button, LayoutHint::Compact),
+        make_elem(4, ElementKind::Button, LayoutHint::FullWidth),
+        make_elem(5, ElementKind::Gauge, LayoutHint::Auto),
+    ];
+    let rows = plan_layout_rows(TabLayoutMode::Auto, 0, &elems);
+    assert_eq!(
+        rows,
+        vec![
+            (LayoutHint::NewRow, vec![0, 1, 2]),
+            (LayoutHint::FullWidth, vec![3]),
+            (LayoutHint::FullWidth, vec![4]),
+        ]
+    );
+
+    // COLS=2: 5 items -> 3 rows.
+    let col_elems: Vec<UiElement> = (0..5)
+        .map(|i| make_elem(i + 1, ElementKind::Label, LayoutHint::Auto))
+        .collect();
+    let col_rows = plan_layout_rows(TabLayoutMode::Cols, 2, &col_elems);
+    assert_eq!(
+        col_rows,
+        vec![
+            (LayoutHint::Auto, vec![0, 1]),
+            (LayoutHint::Auto, vec![2, 3]),
+            (LayoutHint::Auto, vec![4]),
+        ]
+    );
+
+    // ROWS: one element per row.
+    let row_mode = plan_layout_rows(TabLayoutMode::Rows, 0, &col_elems[..3]);
+    assert_eq!(
+        row_mode,
+        vec![
+            (LayoutHint::FullWidth, vec![0]),
+            (LayoutHint::FullWidth, vec![1]),
+            (LayoutHint::FullWidth, vec![2]),
+        ]
+    );
 }
