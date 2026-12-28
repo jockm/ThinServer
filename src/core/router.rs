@@ -22,6 +22,7 @@ pub fn advertised_capabilities() -> u16 {
         | THINS_CAP_NET_PROXY
         | THINS_CAP_CONSOLE
         | THINS_CAP_UI_LAYOUT
+        | THINS_CAP_CODE
 }
 
 pub struct OutboundPacket {
@@ -853,6 +854,81 @@ impl<'a> PacketRouter<'a> {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
                     payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_CODE_LOAD => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = crate::ui::code_editor::decode_code_load(payload)?;
+                let max_elem = sess.code_buffers.max_bytes_per_elem;
+                let max_sess = sess.code_buffers.max_bytes_per_session;
+                let other_bytes = sess
+                    .code_buffers
+                    .total_bytes()
+                    .saturating_sub(
+                        sess.code_buffers
+                            .get(msg.tab_id, msg.elem_id)
+                            .map(|b| b.allocated_bytes())
+                            .unwrap_or(0),
+                    );
+                if other_bytes.saturating_add(msg.total as usize) > max_sess {
+                    return Err(THINS_ERR_QUOTA_EXCEEDED);
+                }
+                let buf = sess.code_buffers.get_or_create(msg.tab_id, msg.elem_id);
+                buf.apply_load_chunk(&msg, max_elem)?;
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_CODE_EDIT => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = crate::ui::code_editor::decode_code_edit(payload, hdr.flags)?;
+                let max_elem = sess.code_buffers.max_bytes_per_elem;
+                let buf = sess
+                    .code_buffers
+                    .get_mut(msg.tab_id, msg.elem_id)
+                    .ok_or(THINS_ERR_BAD_ID)?;
+                buf.apply_client_edit(&msg, now_ms, max_elem)?;
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_CODE_ACK => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = crate::ui::code_editor::decode_code_ack(payload)?;
+                if let Some(buf) = sess.code_buffers.get_mut(msg.tab_id, msg.elem_id) {
+                    buf.ack_edit(msg.generation, msg.edit_no);
+                }
+                Ok(None)
+            }
+
+            THINS_MSG_CODE_CHECK => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = crate::ui::code_editor::decode_code_check(payload)?;
+                let buf = sess
+                    .code_buffers
+                    .get(msg.tab_id, msg.elem_id)
+                    .ok_or(THINS_ERR_BAD_ID)?;
+                let resp = buf.check_resp();
+                let resp_payload = crate::ui::code_editor::encode_code_check_resp(&resp);
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_CODE_CHECK_RESP, THINS_OK, 0),
+                    payload: resp_payload,
                 }))
             }
 

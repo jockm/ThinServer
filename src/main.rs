@@ -239,6 +239,52 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         self.readonly = readonly;
         self.highlight = highlight;
     }
+
+    fn draw_code(
+        &mut self,
+        buf: &mut thinsrv::ui::code_editor::CodeBuffer,
+        disabled: bool,
+        readonly: bool,
+    ) {
+        let line_count = buf.line_count();
+        let row_height = self.ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
+        let gutter_width = ((line_count.max(1).ilog10() + 1) as f32 * 8.0 + 14.0).max(40.0);
+        let avail_h = self.ui.available_height().max(180.0);
+        let effective_readonly = disabled || readonly || !buf.loaded;
+
+        let scroll = egui::ScrollArea::both()
+            .id_salt(("code_editor", buf.tab_id, buf.elem_id))
+            .max_height(avail_h)
+            .auto_shrink([false, false]);
+
+        let out = scroll.show_rows(self.ui, row_height, line_count, |ui, row_range| {
+            let first = row_range.start;
+            let count = row_range.end.saturating_sub(first);
+            let lines = buf.visible_lines(first, count);
+            for (offset, line_text) in lines.iter().enumerate() {
+                let line_no = first + offset + 1;
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [gutter_width, row_height],
+                        egui::Label::new(
+                            egui::RichText::new(format!("{line_no:>4}"))
+                                .monospace()
+                                .color(ui.visuals().weak_text_color()),
+                        ),
+                    );
+                    let text_color = if effective_readonly {
+                        ui.visuals().text_color()
+                    } else {
+                        ui.visuals().strong_text_color()
+                    };
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(*line_text).monospace().color(text_color),
+                    ));
+                });
+            }
+        });
+        self.last_rect = Some(out.inner_rect);
+    }
 }
 
 struct ThinServerApp {

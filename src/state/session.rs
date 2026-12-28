@@ -4,6 +4,7 @@ use std::net::Ipv4Addr;
 use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::ElementRecord;
 use crate::proto::constants::*;
+use crate::ui::code_editor::CodeBufferStore;
 use crate::ui::types::{TabLayoutMode, UiElement, UiEvent, UiTab, UiWindow};
 
 pub const THINS_TAB_FLAG_SELECT_NOW: u16 = 1 << 0;
@@ -42,6 +43,7 @@ pub struct SessionState {
     pub tabs: BTreeMap<u16, UiTab>,
     pub active_tab_id: Option<u16>,
     pub pending_events: VecDeque<UiEvent>,
+    pub code_buffers: CodeBufferStore,
 }
 
 impl SessionState {
@@ -80,6 +82,7 @@ impl SessionState {
             tabs,
             active_tab_id: Some(default_tab_id),
             pending_events: VecDeque::new(),
+            code_buffers: CodeBufferStore::new(),
         }
     }
 
@@ -135,6 +138,7 @@ impl SessionState {
         if self.tabs.remove(&tab_id).is_none() {
             return Err(THINS_ERR_BAD_ID);
         }
+        self.code_buffers.remove_tab(tab_id);
         if self.active_tab_id == Some(tab_id) {
             self.active_tab_id = self.tabs.keys().next().copied();
         }
@@ -183,6 +187,7 @@ impl SessionState {
         let tab = self.tab_mut(tab_id)?;
         tab.elements.clear();
         tab.element_order.clear();
+        self.code_buffers.remove_tab(tab_id);
         Ok(())
     }
 
@@ -276,6 +281,9 @@ impl SessionState {
             tab.elements.remove(&eid);
         }
         tab.element_order.retain(|id| !elem_ids.contains(id));
+        for &eid in elem_ids {
+            self.code_buffers.remove_elem(tab_id, eid);
+        }
         Ok(())
     }
 

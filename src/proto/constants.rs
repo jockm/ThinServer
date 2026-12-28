@@ -97,6 +97,22 @@ pub const THINS_CAP_HELLO: u16 = 1 << 4;
 pub const THINS_CAP_NET_PROXY: u16 = 1 << 5;
 pub const THINS_CAP_CONSOLE: u16 = 1 << 6;
 pub const THINS_CAP_UI_LAYOUT: u16 = 1 << 7;
+pub const THINS_CAP_CODE: u16 = 1 << 8;
+
+// Code editor messages (0x25..=0x28 C->S, 0x31/0x35 S->C)
+pub const THINS_MSG_CODE_LOAD: u8 = 0x25;
+pub const THINS_MSG_CODE_EDIT: u8 = 0x26;
+pub const THINS_MSG_CODE_ACK: u8 = 0x27;
+pub const THINS_MSG_CODE_CHECK: u8 = 0x28;
+pub const THINS_MSG_CODE_EVT: u8 = 0x31;
+pub const THINS_MSG_CODE_CHECK_RESP: u8 = 0x35;
+
+// Code buffer limits
+pub const THINS_DEFAULT_MAX_CODE_BYTES_PER_ELEM: usize = 1024 * 1024; // 1 MiB
+pub const THINS_DEFAULT_MAX_CODE_BYTES_PER_SESSION: usize = 8 * 1024 * 1024; // 8 MiB
+pub const THINS_CODE_MAX_EDIT_DATA_BYTES: usize = 960;
+pub const THINS_CODE_MAX_IN_FLIGHT: usize = 4;
+pub const THINS_CODE_GROUP_LOCK_MS: u64 = 2000;
 
 // Toolkit-agnostic UI element types (u16)
 pub const THINS_TYPE_NONE: u16 = 0;
@@ -110,6 +126,7 @@ pub const THINS_TYPE_INPUT: u16 = 7;
 pub const THINS_TYPE_DIVIDER: u16 = 8;
 pub const THINS_TYPE_GROUP: u16 = 9;
 pub const THINS_TYPE_LOG: u16 = 10;
+pub const THINS_TYPE_CODE: u16 = 11;
 
 // Log operations (aux0 on THINS_TYPE_LOG)
 pub const THINS_LOG_SET: u16 = 0;
@@ -193,3 +210,4 @@ pub const THINS_ERR_EXISTS: u16 = 13;
 pub const THINS_ERR_NOT_EMPTY: u16 = 14;
 pub const THINS_ERR_IN_USE: u16 = 15;
 pub const THINS_ERR_WRONG_TYPE: u16 = 16;
+pub const THINS_ERR_CONFLICT: u16 = 17;

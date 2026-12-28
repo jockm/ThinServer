@@ -6,7 +6,8 @@
 
 ## Active Step
 - **Phase TS-0 (Steps 28, 11–14) & Phase TS-1 (Steps 15–19) complete, tested, and pushed.**
-- **Next:** Resolve open design questions in `docs/ROADMAP.md` §5 (`THINS_TYPE_CODE` ownership, step split, `egui_dock`/`egui_tiles` vs. `egui 0.29.1`, reserved message types) and begin **Phase TS-2** (Step **20**: `THINS_TYPE_CODE` core sync/edit/check).
+- **Phase TS-2 in progress:** Step **20** done (`THINS_TYPE_CODE` buffer, sync/edit/ack/check protocol, CRC-32, quotas, viewport slicing, `THINS_CAP_CODE` bit 8); next up Step **21** (`CODE_STYLE`, `CODE_MARK`, `CODE_VIEW`, `CODE_STATE`).
+- **Decisions locked in:** `THINS_TYPE_CODE` approved, `egui_dock` chosen for Phase TS-3, no reserved message-type conflicts.
 
 ## Next Phases (Queued)
 - **Phase TS-1:** Window Layout & Element Semantics (`THINS_CAP_UI_LAYOUT` bit 7) — Steps **15–19**.

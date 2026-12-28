@@ -28,7 +28,7 @@ Recommended implementation order from the proposals: **28** (small, urgent stand
 | 17 | TS-1 | Enclose elements inside `GROUP` containers with `aux0` columns (nested) | WindowLayout §5 | 7 | Done |
 | 18 | TS-1 | Exclusive `CHOICE` selection across contiguous `CHOICE` elements | WindowLayout §6 | 7 | Done |
 | 19 | TS-1 | Draw `READONLY` and `HIGHLIGHT`; decouple log height from `aux1` byte cap | WindowLayout §7 | — | Done |
-| 20 | TS-2 | Code editor element (`THINS_TYPE_CODE`), sync/edit/check protocol | ParticleBuilder §3 | 8 | Pending |
+| 20 | TS-2 | Code editor element (`THINS_TYPE_CODE`), sync/edit/check protocol | ParticleBuilder §3 | 8 | Done |
 | 21 | TS-2 | Code colours (`CODE_STYLE`), margin marks (`CODE_MARK`), view/state sync | ParticleBuilder §4 | 8 | Pending |
 | 22 | TS-3 | Docking Level 1: edge views, stacks, split editor, tab drag | ParticleBuilder §5 | 9 | Pending |
 | 27 | TS-3 | Fill-window session flag, window size hints, 64 tabs, title limit, console btn | ParticleBuilder §9 | — | Pending |
