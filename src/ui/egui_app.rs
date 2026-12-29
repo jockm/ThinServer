@@ -2182,8 +2182,82 @@ pub fn match_session_shortcuts(ctx: &egui::Context, sess: &mut SessionState) {
     }
 }
 
+/// Which sessions are drawn, and which one gets the shortcuts, when several are open.
+#[derive(Default)]
+pub struct SessionSwitch {
+    known: Vec<u16>,
+    shown: Option<u16>,
+    keyboard: Option<u16>,
+    focus_before: Option<egui::Id>,
+}
+
+impl SessionSwitch {
+    /// Call once per frame, before the sessions, with `(session, title, fills the window)`.
+    /// Only one session can fill the window, so with several there is a row to choose from.
+    pub fn begin(&mut self, ui: &mut egui::Ui, sessions: &[(u16, String, bool)]) {
+        let open = |sid: Option<u16>| sid.filter(|s| sessions.iter().any(|(o, _, _)| o == s));
+        self.keyboard = open(self.keyboard);
+        self.shown = open(self.shown);
+        let filling: Vec<_> = sessions.iter().filter(|(_, _, fill)| *fill).collect();
+        let mut chosen = filling.iter().find(|(s, _, _)| !self.known.contains(s)).map(|(s, _, _)| *s);
+        self.known = sessions.iter().map(|(s, _, _)| *s).collect();
+        if filling.len() > 1 {
+            ui.horizontal_wrapped(|row| {
+                for (sid, title, _) in &filling {
+                    if row.selectable_label(self.shown == Some(*sid), format!("{title} (Session {sid})")).clicked() {
+                        chosen = Some(*sid);
+                    }
+                }
+            });
+            ui.separator();
+        }
+        if chosen.is_some() {
+            self.shown = chosen;
+            self.keyboard = chosen;
+        }
+        if self.shown.is_none() {
+            self.shown = filling.first().map(|(s, _, _)| *s);
+        }
+    }
+
+    pub fn is_drawn(&self, sid: u16, fills: bool) -> bool {
+        !fills || self.shown == Some(sid)
+    }
+
+    /// The session the person last clicked or typed in gets the shortcuts.
+    pub fn gets_shortcuts(&self, sid: u16) -> bool {
+        self.keyboard.or(self.shown).or(self.known.first().copied()) == Some(sid)
+    }
+
+    pub fn before_session(&mut self, ctx: &egui::Context) {
+        self.focus_before = ctx.memory(|m| m.focused());
+    }
+
+    pub fn after_session(&mut self, ctx: &egui::Context, sid: u16) {
+        let now = ctx.memory(|m| m.focused());
+        if now.is_some() && now != self.focus_before {
+            self.keyboard = Some(sid);
+        }
+    }
+}
+
 /// Renders a single session into `ui` (used by both `ThinServerApp` and headless tests).
+/// Every widget id is made inside the session's own, as two clients can use the same tab numbers.
 pub fn render_session_in_ui(
+    ui: &mut egui::Ui,
+    sess: &mut SessionState,
+    dock_states: &mut HashMap<u16, SessionDockState>,
+    console_attached: bool,
+    is_console_open: &mut bool,
+    server_now_ms: u64,
+    emit_shortcuts: bool,
+) {
+    ui.push_id(("session", sess.session_id), |ui| {
+        render_session_contents(ui, sess, dock_states, console_attached, is_console_open, server_now_ms, emit_shortcuts);
+    });
+}
+
+fn render_session_contents(
     ui: &mut egui::Ui,
     sess: &mut SessionState,
     dock_states: &mut HashMap<u16, SessionDockState>,
@@ -2231,7 +2305,7 @@ pub fn render_session_in_ui(
                 server_now_ms,
                 dock_action: None,
             };
-            egui_dock::DockArea::new(&mut entry.state).show_inside(ui, &mut viewer);
+            egui_dock::DockArea::new(&mut entry.state).id(egui::Id::new(("session_dock", sid))).show_inside(ui, &mut viewer);
             let deferred_action = viewer.dock_action.take();
 
             if let Some(action) = deferred_action {
@@ -2366,6 +2440,7 @@ pub struct ThinServerApp {
     pub console_open: HashMap<u16, bool>,
     pub dock_states: HashMap<u16, SessionDockState>,
     pub start_minimized_pending: bool,
+    pub session_switch: SessionSwitch,
 }
 
 impl ThinServerApp {
@@ -2450,7 +2525,11 @@ impl eframe::App for ThinServerApp {
 
             let mut extra_packets: Vec<(std::net::Ipv4Addr, u16, u16, u8, u16, Vec<u8>)> =
                 Vec::new();
-            let focus_sid = session_ids.first().copied();
+            let listed: Vec<(u16, String, bool)> = session_ids
+                .iter()
+                .filter_map(|sid| core.sessions.sessions.get(sid))
+                .map(|s| (s.session_id, s.window.title.clone(), s.window.flags & THINS_SESS_FLAG_FILL != 0))
+                .collect();
             egui::CentralPanel::default().show(ctx, |ui| {
                 if session_ids.is_empty() {
                     ui.heading("Universal Thin Server");
@@ -2458,21 +2537,24 @@ impl eframe::App for ThinServerApp {
                     return;
                 }
 
+                self.session_switch.begin(ui, &listed);
                 for &sid in &session_ids {
                     let is_console_open = self.console_open.entry(sid).or_insert(false);
                     let console_attached = core.consoles.get(&sid).is_some_and(|c| c.attached);
                     if let Some(sess) = core.sessions.sessions.get_mut(&sid) {
-                        // Deliver shortcuts to at most one session per frame (Step 53).
-                        let emit_shortcuts = focus_sid == Some(sid);
-                        render_session_in_ui(
-                            ui,
-                            sess,
-                            &mut self.dock_states,
-                            console_attached,
-                            is_console_open,
-                            now_ms,
-                            emit_shortcuts,
-                        );
+                        if self.session_switch.is_drawn(sid, sess.window.flags & THINS_SESS_FLAG_FILL != 0) {
+                            self.session_switch.before_session(ui.ctx());
+                            render_session_in_ui(
+                                ui,
+                                sess,
+                                &mut self.dock_states,
+                                console_attached,
+                                is_console_open,
+                                now_ms,
+                                self.session_switch.gets_shortcuts(sid),
+                            );
+                            self.session_switch.after_session(ui.ctx(), sid);
+                        }
                         while let Some(evt) = sess.pop_event() {
                             events_to_send.push((sess.owner_ip, sess.reply_port, evt));
                         }
