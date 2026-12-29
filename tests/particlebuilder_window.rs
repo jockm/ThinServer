@@ -102,7 +102,7 @@ impl W {
         self.t += 50;
         self.clock += 0.05;
         let mut o = false;
-        let m = ev
+        let _m = ev
             .iter()
             .rev()
             .find_map(|e| {
@@ -117,15 +117,16 @@ impl W {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
             time: Some(self.clock),
             events: ev,
-            modifiers: m,
             ..Default::default()
         };
         let (s, d, t) = (&mut self.s, &mut self.d, self.t);
-        self.out = Some(self.ctx.run(i, |c| {
-            egui::CentralPanel::default().show(c, |ui| {
+        let mut out = self.ctx.run_ui(i, |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
                 render_session_in_ui(ui, s, d, false, &mut o, t, true)
             });
-        }));
+        });
+        out.textures_delta.clear();
+        self.out = Some(out);
     }
     fn click(&mut self, p: Pos2, b: PointerButton) {
         self.f(vec![Event::PointerMoved(p)]);

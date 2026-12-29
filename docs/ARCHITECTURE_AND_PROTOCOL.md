@@ -1,4 +1,4 @@
-# Universal Thin Server (`thinsrv` v0.2.1) — Architecture, Intent & Wire Protocol Specification
+# Universal Thin Server (`thinsrv` v0.3.0) — Architecture, Intent & Wire Protocol Specification
 
 ## 1. Intent & Design Philosophy
 
@@ -12,7 +12,7 @@ Rather than embedding local display controllers, font rasterizers, or mass-stora
    * Clients do not draw raw pixels or manipulate host window internals directly.
    * Instead, clients send declarative **display lists** containing toolkit-agnostic UI elements and high-level **layout rules/hints**.
    * The server acts as the policy broker: it owns window creation, layout enforcement, resource quotas, sandboxing, and user-input routing.
-   * **Future Layer Extensibility:** When a heavier core requires direct screen and state ownership, a separate **framebuffer / VNC-like layer** (`0x60..`) can be added alongside the display-list layer under the exact same IP allowlist, session isolation, and policy model.
+   * **Framebuffer Layer (`0x60..=0x67`, `THINS_CAP_FB`):** For heavier cores that require direct screen and state ownership, the framebuffer / VNC-like layer runs alongside the display-list layer under the exact same IP allowlist, session isolation, and policy model.
 
 2. **Toolkit-Agnostic Protocol & Neutral Vocabulary:**
    * Neutral element types (`LABEL`, `BUTTON`, `TOGGLE`, `CHOICE`, `GAUGE`, `SLIDER`, `INPUT`, `DIVIDER`, `GROUP`, `LOG`, `CODE`, `LIST`) and layout hints (`AUTO`, `NEW_ROW`, `FULL_WIDTH`, `COMPACT`) are mapped onto the host UI backend via `UiHost` and `UiBackend`, allowing future backend swaps without breaking clients.
@@ -99,7 +99,7 @@ All multi-byte integers are **unsigned** and **little-endian**. `u32` quantities
 ### 3.5 UI Display-List, Element, Code, Docking, Item & Event Messages (`0x20..0x3F`)
 
 Capabilities advertised in `SERVER_HELLO_RESP` and `SESSION_OPEN_RESP`:
-`THINS_CAP_FILE_OPS` (`1 << 0`), `THINS_CAP_TIME` (`1 << 1`), `THINS_CAP_LONG_NAMES` (`1 << 2`), `THINS_CAP_META` (`1 << 3`), `THINS_CAP_HELLO` (`1 << 4`), `THINS_CAP_NET_PROXY` (`1 << 5`), `THINS_CAP_CONSOLE` (`1 << 6`), `THINS_CAP_UI_LAYOUT` (`1 << 7`), `THINS_CAP_CODE` (`1 << 8`), `THINS_CAP_DOCK` (`1 << 9`), `THINS_CAP_ITEMS` (`1 << 10`), and `THINS_CAP_GIT` (`1 << 11`, set per client IP only when `[[clients.git]]` grants are configured).
+`THINS_CAP_FILE_OPS` (`1 << 0`), `THINS_CAP_TIME` (`1 << 1`), `THINS_CAP_LONG_NAMES` (`1 << 2`), `THINS_CAP_META` (`1 << 3`), `THINS_CAP_HELLO` (`1 << 4`), `THINS_CAP_NET_PROXY` (`1 << 5`), `THINS_CAP_CONSOLE` (`1 << 6`), `THINS_CAP_UI_LAYOUT` (`1 << 7`), `THINS_CAP_CODE` (`1 << 8`), `THINS_CAP_DOCK` (`1 << 9`), `THINS_CAP_ITEMS` (`1 << 10`), `THINS_CAP_GIT` (`1 << 11`, set per client IP only when `[[clients.git]]` grants are configured), and `THINS_CAP_FB` (`1 << 12`).
 
 * **`THINS_MSG_DISPLAY_SET` (`0x20`)** — Replaces a tab's display list atomically in display-list order (`tab_id`, `layout_mode`, `layout_arg0`, `elem_count`, records). Duplicate ids keep the last record in the first slot; `GROUP` containers nest with `aux0` column counts; contiguous `CHOICE` elements form exclusive groups; `READONLY`/`HIGHLIGHT` flags are honored; log pixel height (`220` px default) is decoupled from `aux1`.
 * **`THINS_MSG_ELEM_UPDATE` (`0x21`)** — Incremental update (`TEXT`, `VAL`, `FLAGS`, `AUX`, `TOOLTIP`, `ALT_TEXT`). Never reorders.
@@ -176,8 +176,17 @@ Implemented in `src/git/mod.rs` (`GitJobManager`). Off by default; enabled per c
 * **`THINS_MSG_GIT_READ_RESP` (`0x95`, Server → Client)** — Payload: `job_id (u16)`, `state (u16)` (`1` running, `2` ended, `3` stopped at timeout/output limit), `exit (u32 lo/hi)`, `offset (u32 lo/hi)`, `len (u16)`, `reserved (u16)`, `data[align2(len)]`. Header sets `THINS_FLAG_EOF` once done and `offset + len >= total_output`.
 * **`THINS_MSG_GIT_CLOSE` (`0x96`, Client → Server)** — Payload: `job_id (u16)`. Cancels and removes the job.
 
-### 3.10 Reserved Groups (Not Yet Implemented)
+### 3.10 Framebuffer / VNC-Like Layer (`0x60..0x6F`, `THINS_CAP_FB`)
 
-These opcodes are reserved, but the server does not handle them yet: it answers them with `THINS_ERR_UNSUPPORTED_MSG`, and does not set their capability bits. Their payloads will be specified when they are built.
+Implemented in `src/ui/framebuffer.rs` (`FramebufferState`, `FramebufferWindow`), wired into `PacketRouter`, `ServerCore`, and `ThinServerApp`. Advertises `THINS_CAP_FB` (`1 << 12`). Supports one framebuffer per session, capped at `1280×1024` (`5 MiB` RGBA backing store). All fields are unsigned, little-endian, 16-bit aligned, and bounded within `1024` bytes.
 
-* **Framebuffer (`0x60..0x6F`)** — Kept for the framebuffer / VNC-like layer (section 1).
+* **Formats (`u16`):** `1` `RGB565` (2 B/px LE), `2` `RGBA8888` (4 B/px), `3` `INDEXED8` (1 B/px + 256-entry palette).
+* **Encodings (`u16`):** `0` `RAW` (byte-offset addressed), `1` `RLE` (pixel-offset addressed; `[count: u8, idx: u8]` for `INDEXED8`, `[count: u16, rgb565: u16]` for `RGB565`, `[count: u16, r, g, b, a]` for `RGBA8888`).
+* **`THINS_MSG_FB_OPEN` (`0x60`, C → S)** — Payload: `width (u16)`, `height (u16)`, `format (u16)`, `flags (u16)` (bit `0` clear, bit `1` show window), `scale (u16)` (`0`=1x, `1..=8`), `reserved (u16)`.
+* **`THINS_MSG_FB_OPEN_RESP` (`0x61`, S → C)** — Payload: `width (u16)`, `height (u16)`, `format (u16)`, `max_chunk_bytes (u16)` (`1000`), `fb_id (u16)` (`1`), `flags (u16)`.
+* **`THINS_MSG_FB_CLOSE` (`0x62`, C → S)** — Empty payload; frees the session's framebuffer.
+* **`THINS_MSG_FB_RECT` (`0x63`, C → S)** — Payload: `x (u16)`, `y (u16)`, `w (u16)`, `h (u16)`, `offset (u32 lo/hi)`, `data_len (u16)`, `encoding (u16)`, `data[align2(data_len)]` (`<= 1000` bytes). Header `THINS_FLAG_MORE` defers texture upload until final chunk or `FB_FLIP`.
+* **`THINS_MSG_FB_FILL` (`0x64`, C → S)** — Payload: `x (u16)`, `y (u16)`, `w (u16)`, `h (u16)`, `color (u32 lo/hi)`, `reserved0 (u16)`, `reserved1 (u16)`.
+* **`THINS_MSG_FB_PALETTE` (`0x65`, C → S)** — Payload: `start (u16)`, `count (u16)` (`<= 255`), `entries[count]` (`r_g: u16, b_a: u16`).
+* **`THINS_MSG_FB_FLIP` (`0x66`, C → S)** — Optional `frame_no (u32 lo/hi)`; commits pending updates.
+* **`THINS_MSG_FB_INPUT` (`0x67`, S → C)** — Payload: `kind (u16)` (`1` key down, `2` key up, `3` ptr move, `4` ptr down, `5` ptr up, `6` scroll, `7` close), `modifiers (u16)`, `x (u16)`, `y (u16)`, `code (u16)`, `ch (u16)`, `buttons (u16)`, `extra (u16)`.

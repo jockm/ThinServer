@@ -33,11 +33,12 @@ fn run_frames(
             egui::vec2(1024.0, 768.0),
         ));
         let mut open = false;
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let mut out = ctx.run_ui(input, |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
                 render_session_in_ui(ui, sess, dock_states, false, &mut open, server_now_ms, true);
             });
         });
+        out.textures_delta.clear();
     }
 }
 
@@ -837,7 +838,8 @@ fn test_step40_editor_movement_selection_delete_utf8_and_client_edit_cursor() {
     // Ctrl+Text must NOT type.
     run_frames(&ctx, &mut sess, &mut dock_states, 10, 1, |_| {
         let mut inp = egui::RawInput::default();
-        inp.modifiers = egui::Modifiers::CTRL;
+        inp.events
+            .push(egui::Event::ModifiersChanged(egui::Modifiers::CTRL));
         inp.events.push(egui::Event::Text("s".to_string()));
         inp
     });
@@ -846,6 +848,8 @@ fn test_step40_editor_movement_selection_delete_utf8_and_client_edit_cursor() {
     // Move Right past "alpha é" with Shift+End to select line 0, then type "hi".
     run_frames(&ctx, &mut sess, &mut dock_states, 20, 1, |_| {
         let mut inp = egui::RawInput::default();
+        inp.events
+            .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         inp.events.push(key(egui::Key::End, egui::Modifiers::SHIFT));
         inp
     });
@@ -962,7 +966,7 @@ fn collect_text_positions(out: &egui::FullOutput, needles: &[&str]) -> Vec<(Stri
                 if s == n {
                     let glyph_x = ts.pos.x
                         + ts.galley
-                            .pos_from_ccursor(egui::text::CCursor::new(0))
+                            .pos_from_cursor(egui::text::CCursor::new(0))
                             .left();
                     let rect = egui::Rect::from_min_max(
                         egui::pos2(glyph_x, ts.pos.y),
@@ -1003,7 +1007,7 @@ fn test_step47_rows_cols_and_group_positions() {
     }
     let mut dock_states = HashMap::new();
     let mut open = false;
-    let out = ctx.run(
+    let mut out = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
@@ -1011,12 +1015,13 @@ fn test_step47_rows_cols_and_group_positions() {
             )),
             ..Default::default()
         },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
                 render_session_in_ui(ui, &mut sess, &mut dock_states, false, &mut open, 0, false);
             });
         },
     );
+    out.textures_delta.clear();
     let pos = collect_text_positions(&out, &["R1", "R2", "R3"]);
     assert_eq!(pos.len(), 3, "expected R1, R2, R3 painted: {pos:?}");
     assert!((pos[0].1.top() - pos[1].1.top()).abs() < 2.0, "R1/R2 y mismatch: {pos:?}");
@@ -1050,7 +1055,7 @@ fn test_step47_rows_cols_and_group_positions() {
             tab.element_order.push(id);
         }
     }
-    let out2 = ctx2.run(
+    let mut out2 = ctx2.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
@@ -1058,12 +1063,13 @@ fn test_step47_rows_cols_and_group_positions() {
             )),
             ..Default::default()
         },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
                 render_session_in_ui(ui, &mut sess2, &mut dock_states, false, &mut open, 0, false);
             });
         },
     );
+    out2.textures_delta.clear();
     let cpos = collect_text_positions(&out2, &["C1", "C2", "C3", "C4"]);
     assert_eq!(cpos.len(), 4, "expected C1..C4 painted: {cpos:?}");
     assert!((cpos[0].1.left() - cpos[2].1.left()).abs() < 2.0, "col 0 x mismatch: {cpos:?}");

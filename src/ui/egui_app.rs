@@ -16,6 +16,7 @@ use crate::proto::constants::*;
 use crate::state::session::SessionState;
 use crate::ui::code_editor::{CodeBuffer, QueuedUserAction};
 use crate::ui::dock::{DockDropEdge, DockLayout, DockNode};
+use crate::ui::framebuffer::{FbInputEvent, FramebufferWindow};
 use crate::ui::items::{ItemEvtMsg, ListTree};
 use crate::ui::serial_console::SerialConsoleWindow;
 use crate::ui::types::{LayoutHint, TabLayoutMode, UiEvent};
@@ -81,8 +82,8 @@ impl SessionDockState {
             let tree = self.state.main_surface();
             for idx in 0..tree.len() {
                 let ni = egui_dock::NodeIndex(idx);
-                if let egui_dock::Node::Leaf { tabs, .. } = &tree[ni] {
-                    for (ti, &tid) in tabs.iter().enumerate() {
+                if let egui_dock::Node::Leaf(leaf) = &tree[ni] {
+                    for (ti, &tid) in leaf.tabs.iter().enumerate() {
                         if self.placeholders.contains(&tid) {
                             continue;
                         }
@@ -101,7 +102,7 @@ impl SessionDockState {
             let flags = flags_for_tab(&self.stack_flags, tid);
             let tree = self.state.main_surface_mut();
             if n.0 < tree.len() {
-                if let egui_dock::Node::Leaf { tabs, active, .. } = &mut tree[n] {
+                if let egui_dock::Node::Leaf(egui_dock::LeafNode { tabs, active, .. }) = &mut tree[n] {
                     if ti < tabs.len() {
                         tabs.remove(ti);
                     }
@@ -122,7 +123,7 @@ impl SessionDockState {
         let mut empty_leaves = Vec::new();
         for idx in 0..tree.len() {
             let ni = egui_dock::NodeIndex(idx);
-            if let egui_dock::Node::Leaf { tabs, .. } = &tree[ni] {
+            if let egui_dock::Node::Leaf(egui_dock::LeafNode { tabs, .. }) = &tree[ni] {
                 if tabs.is_empty() {
                     empty_leaves.push(ni);
                 }
@@ -145,7 +146,7 @@ impl SessionDockState {
             if let Some(leaf_idx) = target {
                 let tree = self.state.main_surface_mut();
                 if leaf_idx.0 < tree.len() {
-                    if let egui_dock::Node::Leaf { tabs, active, .. } = &mut tree[leaf_idx] {
+                    if let egui_dock::Node::Leaf(egui_dock::LeafNode { tabs, active, .. }) = &mut tree[leaf_idx] {
                         // Replace placeholder if this was an empty KEEP_EMPTY stack.
                         let mut leaf_flags = 0u16;
                         tabs.retain(|t| {
@@ -237,7 +238,7 @@ fn find_main_leaf(
     let mut first_leaf = None;
     for idx in 0..tree.len() {
         let ni = egui_dock::NodeIndex(idx);
-        if let egui_dock::Node::Leaf { tabs, .. } = &tree[ni] {
+        if let egui_dock::Node::Leaf(egui_dock::LeafNode { tabs, .. }) = &tree[ni] {
             if !tabs.is_empty() {
                 if first_leaf.is_none() {
                     first_leaf = Some(ni);
@@ -391,11 +392,11 @@ fn populate_spec(
         } => {
             let tree = state.main_surface_mut();
             if target.0 < tree.len() {
-                if let egui_dock::Node::Leaf {
+                if let egui_dock::Node::Leaf(egui_dock::LeafNode {
                     tabs: leaf_tabs,
                     active,
                     ..
-                } = &mut tree[target]
+                }) = &mut tree[target]
                 {
                     *leaf_tabs = tabs.clone();
                     let act = tabs.iter().position(|&t| t == *shown_tab).unwrap_or(0);
@@ -513,7 +514,7 @@ fn collect_dock_node(
         return;
     }
     match &tree[idx] {
-        egui_dock::Node::Horizontal { fraction, .. } => {
+        egui_dock::Node::Horizontal(egui_dock::SplitNode { fraction, .. }) => {
             let left_share = ((*fraction * share as f32).round() as u16).clamp(1, share.saturating_sub(1).max(1));
             let right_share = share.saturating_sub(left_share).max(1);
             out.push(DockNode::Split {
@@ -524,7 +525,7 @@ fn collect_dock_node(
             collect_dock_node(tree, idx.left(), left_share, placeholders, stack_flags, out);
             collect_dock_node(tree, idx.right(), right_share, placeholders, stack_flags, out);
         }
-        egui_dock::Node::Vertical { fraction, .. } => {
+        egui_dock::Node::Vertical(egui_dock::SplitNode { fraction, .. }) => {
             let top_share = ((*fraction * share as f32).round() as u16).clamp(1, share.saturating_sub(1).max(1));
             let bot_share = share.saturating_sub(top_share).max(1);
             out.push(DockNode::Split {
@@ -535,7 +536,7 @@ fn collect_dock_node(
             collect_dock_node(tree, idx.left(), top_share, placeholders, stack_flags, out);
             collect_dock_node(tree, idx.right(), bot_share, placeholders, stack_flags, out);
         }
-        egui_dock::Node::Leaf { tabs, active, .. } => {
+        egui_dock::Node::Leaf(egui_dock::LeafNode { tabs, active, .. }) => {
             let flags = flags_for_leaf(stack_flags, tabs);
             let real_tabs: Vec<u16> = tabs
                 .iter()
@@ -1303,7 +1304,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                     );
                 }
 
-                let galley = ui.fonts(|f| f.layout_job(job));
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
                 let row_resp = ui.horizontal(|ui| {
                     let g_resp = ui.add_sized(
                         [gutter_width, row_height],
@@ -1339,7 +1340,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                                             entry_id: e.entry_id,
                                             item: line_idx_u32,
                                         });
-                                        cui.close_menu();
+                                        cui.close();
                                     }
                                 }
                             });
@@ -1360,8 +1361,8 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                         let s1 = sel_hi.min(line_byte_end) - *line_byte_start;
                         let c0 = line_text[..s0.min(line_text.len())].chars().count();
                         let c1 = line_text[..s1.min(line_text.len())].chars().count();
-                        let x0 = galley.pos_from_ccursor(egui::text::CCursor::new(c0)).left() + text_pos.x;
-                        let mut x1 = galley.pos_from_ccursor(egui::text::CCursor::new(c1)).left() + text_pos.x;
+                        let x0 = galley.pos_from_cursor(egui::text::CCursor::new(c0)).left() + text_pos.x;
+                        let mut x1 = galley.pos_from_cursor(egui::text::CCursor::new(c1)).left() + text_pos.x;
                         if sel_hi > line_byte_end {
                             x1 += 6.0;
                         }
@@ -1384,7 +1385,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                         let c_idx = line_text[..(cursor_off - *line_byte_start).min(line_text.len())]
                             .chars()
                             .count();
-                        let cx = galley.pos_from_ccursor(egui::text::CCursor::new(c_idx)).left() + text_pos.x;
+                        let cx = galley.pos_from_cursor(egui::text::CCursor::new(c_idx)).left() + text_pos.x;
                         ui.painter().line_segment(
                             [egui::pos2(cx, text_rect.top() + 1.0), egui::pos2(cx, text_rect.bottom() - 1.0)],
                             egui::Stroke::new(1.5_f32, ui.visuals().strong_text_color()),
@@ -1394,7 +1395,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                     // Pointer click, drag-select, and double-click word selection via Galley.
                     if let Some(pointer_pos) = text_resp.interact_pointer_pos() {
                         let local = pointer_pos - text_pos;
-                        let cc = galley.cursor_from_pos(local).ccursor.index;
+                        let cc: usize = galley.cursor_from_pos(local).index.into();
                         let byte_in_line = line_text
                             .char_indices()
                             .nth(cc)
@@ -1414,7 +1415,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                             ui.memory_mut(|m| m.request_focus(editor_id));
                             // From where the button went down, not where the drag was noticed.
                             let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer_pos);
-                            let cc = galley.cursor_from_pos(from - text_pos).ccursor.index;
+                            let cc: usize = galley.cursor_from_pos(from - text_pos).index.into();
                             let b = line_text.char_indices().nth(cc).map_or(line_text.len(), |(b, _)| b);
                             buf.anchor = (*line_byte_start + b) as u32;
                             buf.cursor = buf.anchor;
@@ -1428,7 +1429,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                             buf.cursor = buf.text.len() as u32;
                         } else if (p.y >= text_rect.top() || offset == 0) && (p.y < next || offset + 1 == lines.len()) {
                             let x = egui::vec2(p.x - text_pos.x, row_height * 0.5);
-                            let cc = galley.cursor_from_pos(x).ccursor.index;
+                            let cc: usize = galley.cursor_from_pos(x).index.into();
                             let b = line_text.char_indices().nth(cc).map_or(line_text.len(), |(b, _)| b);
                             buf.cursor = (*line_byte_start + b) as u32;
                         }
@@ -1436,7 +1437,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
 
                     if text_resp.secondary_clicked() {
                         if let Some(p) = text_resp.interact_pointer_pos() {
-                            let cc = galley.cursor_from_pos(p - text_pos).ccursor.index;
+                            let cc: usize = galley.cursor_from_pos(p - text_pos).index.into();
                             let b = line_text.char_indices().nth(cc).map_or(line_text.len(), |(b, _)| b);
                             buf.menu_at = (*line_byte_start + b) as u32;
                         }
@@ -1463,7 +1464,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                                             entry_id: e.entry_id,
                                             item: buf.menu_at,
                                         });
-                                        cui.close_menu();
+                                        cui.close();
                                     }
                                 }
                             });
@@ -1618,7 +1619,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                             }
                             let resp = ui.add_enabled(
                                 !disabled,
-                                egui::SelectableLabel::new(selected, text),
+                                egui::Button::selectable(selected, text),
                             );
                             if resp.clicked() && !disabled {
                                 ui.memory_mut(|m| m.request_focus(list_id));
@@ -1668,7 +1669,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                                                     entry_id: e.entry_id,
                                                     item: row_id,
                                                 });
-                                                cui.close_menu();
+                                                cui.close();
                                             }
                                         }
                                     });
@@ -1937,6 +1938,10 @@ pub enum TabDockAction {
 impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
     type Tab = u16;
 
+    fn id(&mut self, tab_id: &mut Self::Tab) -> egui::Id {
+        egui::Id::unique(("dock_tab", self.session.session_id, *tab_id))
+    }
+
     fn title(&mut self, tab_id: &mut Self::Tab) -> egui::WidgetText {
         if self.placeholders.contains(tab_id) {
             return "".into();
@@ -1965,7 +1970,7 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
         self.session.pending_item_events.extend(menu_events);
     }
 
-    fn closeable(&mut self, tab_id: &mut Self::Tab) -> bool {
+    fn is_closeable(&self, tab_id: &Self::Tab) -> bool {
         if self.placeholders.contains(tab_id) {
             return false;
         }
@@ -1980,9 +1985,9 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
         false
     }
 
-    fn on_close(&mut self, tab_id: &mut Self::Tab) -> bool {
+    fn on_close(&mut self, tab_id: &mut Self::Tab) -> egui_dock::tab_viewer::OnCloseResponse {
         if self.placeholders.contains(tab_id) {
-            return false;
+            return egui_dock::tab_viewer::OnCloseResponse::Ignore;
         }
         self.session.push_event(UiEvent {
             session_id: self.session.session_id,
@@ -1993,15 +1998,14 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
             text: String::new(),
         });
         // Never close locally; wait for client to delete/close tab.
-        false
+        egui_dock::tab_viewer::OnCloseResponse::Ignore
     }
 
     fn context_menu(
         &mut self,
         ui: &mut egui::Ui,
         tab_id: &mut Self::Tab,
-        _surface: egui_dock::SurfaceIndex,
-        _node: egui_dock::NodeIndex,
+        _path: egui_dock::NodePath,
     ) {
         if self.placeholders.contains(tab_id) {
             return;
@@ -2025,7 +2029,7 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
                         entry_id: e.entry_id,
                         item: 0,
                     });
-                    ui.close_menu();
+                    ui.close();
                 }
             }
             ui.separator();
@@ -2036,21 +2040,21 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
                     tab_id: *tab_id,
                     edge: DockDropEdge::Left,
                 });
-                mui.close_menu();
+                mui.close();
             }
             if mui.button("Right Edge").clicked() {
                 self.dock_action = Some(TabDockAction::WindowEdge {
                     tab_id: *tab_id,
                     edge: DockDropEdge::Right,
                 });
-                mui.close_menu();
+                mui.close();
             }
             if mui.button("Bottom Edge").clicked() {
                 self.dock_action = Some(TabDockAction::WindowEdge {
                     tab_id: *tab_id,
                     edge: DockDropEdge::Bottom,
                 });
-                mui.close_menu();
+                mui.close();
             }
             if let Some(layout) = &self.session.dock_layout {
                 let mut others = Vec::new();
@@ -2085,7 +2089,7 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
                                 tab_id: *tab_id,
                                 target_tab: target,
                             });
-                            mui.close_menu();
+                            mui.close();
                         }
                     }
                 }
@@ -2103,7 +2107,7 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
                         tab_id: *tab_id,
                         edge,
                     });
-                    sui.close_menu();
+                    sui.close();
                 }
             }
         });
@@ -2118,17 +2122,17 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
                 val: *tab_id as u32,
                 text: String::new(),
             });
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Close Others").clicked() {
             self.dock_action = Some(TabDockAction::CloseOthers { keep_tab: *tab_id });
-            ui.close_menu();
+            ui.close();
         }
         if self.session.initial_dock_layout.is_some() && ui.button("Reset Layout").clicked() {
             if self.session.reset_dock_layout() {
                 self.session.pending_layout_event = self.session.dock_layout.clone();
             }
-            ui.close_menu();
+            ui.close();
         }
     }
 }
@@ -2339,7 +2343,7 @@ fn render_session_contents(
                 server_now_ms,
                 dock_action: None,
             };
-            egui_dock::DockArea::new(&mut entry.state).id(egui::Id::new(("session_dock", sid))).show_inside(ui, &mut viewer);
+            egui_dock::DockArea::new(&mut entry.state).id(egui::Id::unique(("session_dock", sid))).show_inside(ui, &mut viewer);
             let deferred_action = viewer.dock_action.take();
 
             if let Some(action) = deferred_action {
@@ -2472,6 +2476,8 @@ pub struct ThinServerApp {
     pub _choice_groups: HashMap<u16, u32>,
     pub consoles: HashMap<u16, SerialConsoleWindow>,
     pub console_open: HashMap<u16, bool>,
+    pub framebuffers: HashMap<u16, FramebufferWindow>,
+    pub fb_open: HashMap<u16, bool>,
     pub dock_states: HashMap<u16, SessionDockState>,
     pub start_minimized_pending: bool,
     pub session_switch: SessionSwitch,
@@ -2506,13 +2512,16 @@ impl ThinServerApp {
 }
 
 impl eframe::App for ThinServerApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root_ui.ctx().clone();
+        let ctx = &ctx;
         if self.start_minimized_pending {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             self.start_minimized_pending = false;
         }
         let mut events_to_send = Vec::new();
         let mut console_rx_updates = Vec::new();
+        let mut fb_present: Vec<(u16, String, bool)> = Vec::new();
         let mut session_endpoints: HashMap<u16, SocketAddrV4> = HashMap::new();
         let session_ids: Vec<u16>;
 
@@ -2557,6 +2566,32 @@ impl eframe::App for ThinServerApp {
                 }
             }
 
+            // Sync framebuffer textures while holding the core lock.
+            for &sid in &session_ids {
+                if !core.framebuffers.contains_key(&sid) {
+                    continue;
+                }
+                let title = core
+                    .sessions
+                    .sessions
+                    .get(&sid)
+                    .map(|s| s.window.title.clone())
+                    .unwrap_or_else(|| format!("Session {sid}"));
+                if let Some(fb_state) = core.framebuffers.get_mut(&sid) {
+                    let fb_win = self.framebuffers.entry(sid).or_insert_with(|| {
+                        FramebufferWindow::new(format!("{title} — Framebuffer (Session {sid})"), sid)
+                    });
+                    fb_win.title = format!("{title} — Framebuffer (Session {sid})");
+                    fb_win.sync_from_state(ctx, fb_state);
+                    let auto_show = fb_state.pending_show;
+                    fb_state.pending_show = false;
+                    if auto_show {
+                        self.fb_open.insert(sid, true);
+                    }
+                    fb_present.push((sid, title, auto_show));
+                }
+            }
+
             let mut extra_packets: Vec<(std::net::Ipv4Addr, u16, u16, u8, u16, Vec<u8>)> =
                 Vec::new();
             let listed: Vec<(u16, String, bool)> = session_ids
@@ -2564,7 +2599,7 @@ impl eframe::App for ThinServerApp {
                 .filter_map(|sid| core.sessions.sessions.get(sid))
                 .map(|s| (s.session_id, s.window.title.clone(), s.window.flags & THINS_SESS_FLAG_FILL != 0))
                 .collect();
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
                 if session_ids.is_empty() {
                     ui.heading("Universal Thin Server");
                     ui.label("Waiting for UDP session OPEN...");
@@ -2646,7 +2681,52 @@ impl eframe::App for ThinServerApp {
         let active_set: HashSet<u16> = session_ids.iter().copied().collect();
         self.consoles.retain(|sid, _| active_set.contains(sid));
         self.console_open.retain(|sid, _| active_set.contains(sid));
+        self.framebuffers.retain(|sid, _| fb_present.iter().any(|(id, _, _)| id == sid));
+        self.fb_open.retain(|sid, _| fb_present.iter().any(|(id, _, _)| id == sid));
         self.dock_states.retain(|sid, _| active_set.contains(sid));
+
+        if !fb_present.is_empty() {
+            egui::Panel::bottom("fb_quick_bar").show(root_ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Framebuffers:");
+                    for (sid, title, _) in &fb_present {
+                        let open = self.fb_open.entry(*sid).or_insert(false);
+                        let label = format!("{title} (#{sid})");
+                        if ui.selectable_label(*open, label).clicked() {
+                            *open = !*open;
+                        }
+                    }
+                });
+            });
+        }
+
+        let mut outbound_fb_input: Vec<(u16, SocketAddrV4, FbInputEvent)> = Vec::new();
+        for (sid, _, _) in &fb_present {
+            let mut open = self.fb_open.get(sid).copied().unwrap_or(false);
+            if open {
+                if let Some(fb_win) = self.framebuffers.get_mut(sid) {
+                    fb_win.show_window(ctx, &mut open);
+                }
+                self.fb_open.insert(*sid, open);
+            }
+            if let Some(fb_win) = self.framebuffers.get_mut(sid) {
+                if let Some(&dest) = session_endpoints.get(sid) {
+                    for evt in fb_win.drain_input() {
+                        outbound_fb_input.push((*sid, dest, evt));
+                    }
+                }
+            }
+        }
+
+        if !outbound_fb_input.is_empty() {
+            let mut core = lock_core(&self.core);
+            let now_ms = core.now_ms();
+            for (sid, dest, evt) in outbound_fb_input {
+                let seq = core.udp.alloc_seq(sid);
+                let (hdr, payload) = PacketRouter::encode_fb_input(sid, seq, &evt);
+                let _ = core.udp.send_datagram(dest, &hdr, &payload, now_ms);
+            }
+        }
 
         let mut outbound_console_tx: Vec<(u16, SocketAddrV4, Vec<u8>)> = Vec::new();
         for sid in session_ids {

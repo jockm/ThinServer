@@ -317,7 +317,7 @@ fn both_copies_are_the_same_after_typing_with_lost_messages() {
                 thinking = !thinking;
             }
             // The first frames give the editor the keyboard
-            let (events, modifiers, n) = if typing && !thinking && now > 1200 {
+            let (events, _modifiers, n) = if typing && !thinking && now > 1200 {
                 some_keys(&mut r)
             } else {
                 (vec![], Modifiers::NONE, 0)
@@ -327,15 +327,15 @@ fn both_copies_are_the_same_after_typing_with_lost_messages() {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200., 800.))),
                 time: Some(now as f64 / 1000.0),
                 events,
-                modifiers,
                 ..Default::default()
             };
             let s = core.sessions.sessions.get_mut(&1).unwrap();
-            let _ = ctx.run(input, |c| {
-                egui::CentralPanel::default().show(c, |ui| {
+            let mut out = ctx.run_ui(input, |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
                     render_session_in_ui(ui, s, &mut docks, false, &mut false, now, true);
                 });
             });
+            out.textures_delta.clear();
             s.pending_code_events.clear();
             s.pending_code_states.clear();
         }

@@ -697,7 +697,7 @@ impl SerialConsoleWindow {
 
     fn render_grid(&mut self, ui: &mut egui::Ui) {
         let font_id = egui::FontId::monospace(self.font_size);
-        let (cell_w, cell_h) = ui.fonts(|f| {
+        let (cell_w, cell_h) = ui.fonts_mut(|f| {
             let w = f.glyph_width(&font_id, 'M').max(4.0_f32);
             let h = f.row_height(&font_id).max(6.0_f32);
             (w, h)
@@ -801,12 +801,14 @@ impl SerialConsoleWindow {
                     cur_rect,
                     0.0_f32,
                     egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(120, 210, 145)),
+                    egui::StrokeKind::Inside,
                 );
             } else {
                 painter.rect_stroke(
                     cur_rect,
                     0.0_f32,
                     egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(130, 140, 155)),
+                    egui::StrokeKind::Inside,
                 );
             }
         }
@@ -875,7 +877,7 @@ impl SerialConsoleWindow {
                     text.push('\n');
                 }
                 self.clipboard_cache = text.clone();
-                ui.ctx().output_mut(|o| o.copied_text = text);
+                ui.ctx().copy_text(text);
             }
 
             let can_paste = self.attached && !self.clipboard_cache.is_empty();

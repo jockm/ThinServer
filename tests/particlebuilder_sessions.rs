@@ -85,19 +85,19 @@ impl Screen {
         s
     }
     /// One frame, in the same order as `ThinServerApp::update`.
-    fn frame(&mut self, events: Vec<Event>, modifiers: Modifiers) {
+    fn frame(&mut self, events: Vec<Event>, _modifiers: Modifiers) {
         self.clock += 0.05;
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
             time: Some(self.clock),
             events,
-            modifiers,
             ..Default::default()
         };
         let (sessions, docks, switch) = (&mut self.sessions, &mut self.docks, &mut self.switch);
         let fills = |s: &SessionState| s.window.flags & THINS_SESS_FLAG_FILL != 0;
-        self.out = self.ctx.run(input, |c| {
-            egui::CentralPanel::default().show(c, |ui| {
+        self.out.textures_delta.clear();
+        self.out = self.ctx.run_ui(input, |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
                 let listed: Vec<_> = sessions
                     .iter()
                     .map(|s| (s.session_id, s.window.title.clone(), fills(s)))
@@ -121,6 +121,7 @@ impl Screen {
                 }
             });
         });
+        self.out.textures_delta.clear();
     }
     fn settle(&mut self) {
         for _ in 0..4 {
@@ -216,7 +217,7 @@ fn step54_each_filling_program_can_be_shown() {
 #[test]
 fn step55_shortcuts_go_where_the_person_works() {
     // The small window covers the first lines of the builder.
-    let main = format!("{}PROC Main()", "\n".repeat(32));
+    let main = format!("{}PROC Main()", "\n".repeat(28));
     let mut s = Screen::new(vec![
         session(1, "Log", false, "PROC Log()"),
         session(0x4000, "Builder", true, &main),

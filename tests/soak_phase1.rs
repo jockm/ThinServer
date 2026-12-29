@@ -342,11 +342,12 @@ fn test_phase1_particlebuilder_soak_lossy_relay_and_dock() {
             )),
             ..Default::default()
         };
-        let _ = ctx.run(inp, |ctx| {
+        let mut out = ctx.run_ui(inp, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 render_session_in_ui(ui, sess, &mut dock_states, false, &mut open_console, now_ms, false);
             });
         });
+        out.textures_delta.clear();
     }
 
     // 150 interactive soak iterations with lossy/reordering/duplicating relay.
@@ -421,11 +422,12 @@ fn test_phase1_particlebuilder_soak_lossy_relay_and_dock() {
             }
         }
 
-        let _ = ctx.run(inp, |ctx| {
+        let mut out = ctx.run_ui(inp, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 render_session_in_ui(ui, sess, &mut dock_states, false, &mut open_console, now_ms, false);
             });
         });
+        out.textures_delta.clear();
 
         // Occasionally inject a client edit (only when caught up so CRCs match).
         if iter % 15 == 14 {
@@ -509,7 +511,7 @@ fn test_phase1_particlebuilder_soak_lossy_relay_and_dock() {
                 f,
                 UiTab::new(f, format!("file_{f}.act"), THINS_TAB_FLAG_CLOSABLE, TabLayoutMode::Rows, 0),
             );
-            let _ = ctx.run(
+            let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::pos2(0.0, 0.0),
@@ -523,6 +525,7 @@ fn test_phase1_particlebuilder_soak_lossy_relay_and_dock() {
                     });
                 },
             );
+            out.textures_delta.clear();
         }
         for f in 100u16..120 {
             sess.tabs.remove(&f);
@@ -537,7 +540,7 @@ fn test_phase1_particlebuilder_soak_lossy_relay_and_dock() {
             assert!(layout.drop_tab(4, target_idx, DockDropEdge::Left));
             sess.dock_revision = sess.dock_revision.wrapping_add(1);
         }
-        let _ = ctx.run(
+        let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::pos2(0.0, 0.0),
@@ -551,8 +554,9 @@ fn test_phase1_particlebuilder_soak_lossy_relay_and_dock() {
                 });
             },
         );
+        out.textures_delta.clear();
         assert!(sess.reset_dock_layout());
-        let _ = ctx.run(
+        let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::pos2(0.0, 0.0),
@@ -566,6 +570,7 @@ fn test_phase1_particlebuilder_soak_lossy_relay_and_dock() {
                 });
             },
         );
+        out.textures_delta.clear();
         let rb = dock_states.get(&1).unwrap().to_layout();
         let real_tabs: Vec<u16> = rb
             .nodes

@@ -68,6 +68,45 @@ pub const THINS_MSG_FILE_SETMETA: u8 = 0x4E;
 pub const THINS_MSG_TIME_GET: u8 = 0x50;
 pub const THINS_MSG_TIME_GET_RESP: u8 = 0x51;
 
+// Framebuffer / VNC-like layer message types (0x60..0x6F, THINS_CAP_FB)
+pub const THINS_MSG_FB_OPEN: u8 = 0x60;
+pub const THINS_MSG_FB_OPEN_RESP: u8 = 0x61;
+pub const THINS_MSG_FB_CLOSE: u8 = 0x62;
+pub const THINS_MSG_FB_RECT: u8 = 0x63;
+pub const THINS_MSG_FB_FILL: u8 = 0x64;
+pub const THINS_MSG_FB_PALETTE: u8 = 0x65;
+pub const THINS_MSG_FB_FLIP: u8 = 0x66;
+pub const THINS_MSG_FB_INPUT: u8 = 0x67;
+
+// Framebuffer pixel formats (u16)
+pub const THINS_FB_FMT_RGB565: u16 = 1;
+pub const THINS_FB_FMT_RGBA8888: u16 = 2;
+pub const THINS_FB_FMT_INDEXED8: u16 = 3;
+
+// Framebuffer rect encodings (u16)
+pub const THINS_FB_ENC_RAW: u16 = 0;
+pub const THINS_FB_ENC_RLE: u16 = 1;
+
+// Framebuffer open flags (u16)
+pub const THINS_FB_FLAG_CLEAR: u16 = 1 << 0;
+pub const THINS_FB_FLAG_SHOW: u16 = 1 << 1;
+
+// Framebuffer input event kinds (u16)
+pub const THINS_FB_EVT_KEY_DOWN: u16 = 1;
+pub const THINS_FB_EVT_KEY_UP: u16 = 2;
+pub const THINS_FB_EVT_PTR_MOVE: u16 = 3;
+pub const THINS_FB_EVT_PTR_DOWN: u16 = 4;
+pub const THINS_FB_EVT_PTR_UP: u16 = 5;
+pub const THINS_FB_EVT_SCROLL: u16 = 6;
+pub const THINS_FB_EVT_CLOSE: u16 = 7;
+
+// Framebuffer limits & MTU-safe chunk sizing
+pub const THINS_FB_MAX_WIDTH: u16 = 1280;
+pub const THINS_FB_MAX_HEIGHT: u16 = 1024;
+pub const THINS_FB_MAX_BYTES: usize = 1280 * 1024 * 4; // 5 MiB RGBA backing store
+pub const THINS_FB_MAX_DATA_BYTES: usize = 1000; // 16-byte header + 1000 = 1016 <= 1024
+pub const THINS_FB_MAX_PALETTE_PER_MSG: usize = 255;
+
 // Network proxy message types (0x70..0x7F)
 pub const THINS_MSG_NET_OPEN: u8 = 0x70;
 pub const THINS_MSG_NET_OPEN_RESP: u8 = 0x71;
@@ -133,6 +172,7 @@ pub const THINS_CAP_CODE: u16 = 1 << 8;
 pub const THINS_CAP_DOCK: u16 = 1 << 9;
 pub const THINS_CAP_ITEMS: u16 = 1 << 10;
 pub const THINS_CAP_GIT: u16 = 1 << 11;
+pub const THINS_CAP_FB: u16 = 1 << 12;
 
 // Code editor messages (0x25..=0x28 C->S, 0x31/0x35 S->C)
 pub const THINS_MSG_CODE_LOAD: u8 = 0x25;

@@ -67,6 +67,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _choice_groups: HashMap::new(),
                 consoles: HashMap::new(),
                 console_open: HashMap::new(),
+                framebuffers: HashMap::new(),
+                fb_open: HashMap::new(),
                 dock_states: HashMap::new(),
                 start_minimized_pending: start_minimized,
                 session_switch: Default::default(),

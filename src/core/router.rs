@@ -12,6 +12,10 @@ use crate::proto::codec::{
 };
 use crate::proto::constants::*;
 use crate::state::session::{SessionStore, THINS_TAB_FLAG_CLEAR_EXISTING, THINS_TAB_FLAG_SELECT_NOW};
+use crate::ui::framebuffer::{
+    decode_fb_fill, decode_fb_flip, decode_fb_open, decode_fb_palette, decode_fb_rect,
+    encode_fb_input, encode_fb_open_resp, FbInputEvent, FbOpenResp, FramebufferState,
+};
 use crate::ui::types::{TabLayoutMode, UiEvent};
 
 pub fn advertised_capabilities() -> u16 {
@@ -26,6 +30,7 @@ pub fn advertised_capabilities() -> u16 {
         | THINS_CAP_CODE
         | THINS_CAP_DOCK
         | THINS_CAP_ITEMS
+        | THINS_CAP_FB
 }
 
 pub struct OutboundPacket {
@@ -50,6 +55,7 @@ pub struct PacketRouter<'a> {
     pub consoles: &'a mut HashMap<u16, ConsoleSessionState>,
     pub net_proxy: Option<&'a mut NetProxyManager>,
     pub git: Option<&'a mut GitJobManager>,
+    pub framebuffers: Option<&'a mut HashMap<u16, FramebufferState>>,
 }
 
 impl<'a> PacketRouter<'a> {
@@ -68,6 +74,7 @@ impl<'a> PacketRouter<'a> {
             consoles,
             net_proxy: None,
             git: None,
+            framebuffers: None,
         }
     }
 
@@ -88,6 +95,7 @@ impl<'a> PacketRouter<'a> {
             consoles,
             net_proxy: None,
             git: None,
+            framebuffers: None,
         }
     }
 
@@ -98,6 +106,14 @@ impl<'a> PacketRouter<'a> {
 
     pub fn with_git(mut self, git: &'a mut GitJobManager) -> Self {
         self.git = Some(git);
+        self
+    }
+
+    pub fn with_framebuffers(
+        mut self,
+        framebuffers: &'a mut HashMap<u16, FramebufferState>,
+    ) -> Self {
+        self.framebuffers = Some(framebuffers);
         self
     }
 
@@ -114,6 +130,9 @@ impl<'a> PacketRouter<'a> {
         for &sid in &expired {
             self.fs.close_all_for_session_everywhere(sid);
             self.consoles.remove(&sid);
+            if let Some(fbs) = self.framebuffers.as_deref_mut() {
+                fbs.remove(&sid);
+            }
             if let Some(g) = self.git.as_deref_mut() {
                 g.close_all_for_session(sid);
             }
@@ -341,6 +360,9 @@ impl<'a> PacketRouter<'a> {
                 )?;
                 self.fs.close_all_for_session_everywhere(hdr.session_id);
                 self.consoles.remove(&hdr.session_id);
+                if let Some(fbs) = self.framebuffers.as_deref_mut() {
+                    fbs.remove(&hdr.session_id);
+                }
                 if let Some(np) = self.net_proxy.as_deref_mut() {
                     np.close_all_for_session(hdr.session_id);
                 }
@@ -363,6 +385,9 @@ impl<'a> PacketRouter<'a> {
                     .close_session(self.policy, ip, port, hdr.session_id, now_ms)?;
                 self.fs.close_all_for_session(ip, hdr.session_id);
                 self.consoles.remove(&hdr.session_id);
+                if let Some(fbs) = self.framebuffers.as_deref_mut() {
+                    fbs.remove(&hdr.session_id);
+                }
                 if let Some(np) = self.net_proxy.as_deref_mut() {
                     np.close_all_for_session(hdr.session_id);
                 }
@@ -807,6 +832,107 @@ impl<'a> PacketRouter<'a> {
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
                     payload: Vec::new(),
                 }))
+            }
+
+            THINS_MSG_FB_OPEN => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = decode_fb_open(payload)?;
+                let fbs = self
+                    .framebuffers
+                    .as_deref_mut()
+                    .ok_or(THINS_ERR_UNSUPPORTED_MSG)?;
+                let next_seq = fbs
+                    .get(&hdr.session_id)
+                    .map(|f| f.open_seq.wrapping_add(1))
+                    .unwrap_or(1);
+                let fb = FramebufferState::new(&msg, next_seq);
+                let resp = FbOpenResp {
+                    width: fb.width,
+                    height: fb.height,
+                    format: fb.format.to_u16(),
+                    max_chunk_bytes: THINS_FB_MAX_DATA_BYTES as u16,
+                    fb_id: 1,
+                    flags: 0,
+                };
+                fbs.insert(hdr.session_id, fb);
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_FB_OPEN_RESP, THINS_OK, 0),
+                    payload: encode_fb_open_resp(&resp),
+                }))
+            }
+
+            THINS_MSG_FB_CLOSE => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                if let Some(fbs) = self.framebuffers.as_deref_mut() {
+                    fbs.remove(&hdr.session_id);
+                }
+                Ok(Some(OutboundPacket {
+                    dest: src,
+                    header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),
+                    payload: Vec::new(),
+                }))
+            }
+
+            THINS_MSG_FB_RECT => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = decode_fb_rect(payload)?;
+                let more = (hdr.flags & THINS_FLAG_MORE) != 0;
+                let fbs = self
+                    .framebuffers
+                    .as_deref_mut()
+                    .ok_or(THINS_ERR_UNSUPPORTED_MSG)?;
+                let fb = fbs.get_mut(&hdr.session_id).ok_or(THINS_ERR_BAD_HANDLE)?;
+                fb.apply_rect(&msg, more)?;
+                Ok(None)
+            }
+
+            THINS_MSG_FB_FILL => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = decode_fb_fill(payload)?;
+                let fbs = self
+                    .framebuffers
+                    .as_deref_mut()
+                    .ok_or(THINS_ERR_UNSUPPORTED_MSG)?;
+                let fb = fbs.get_mut(&hdr.session_id).ok_or(THINS_ERR_BAD_HANDLE)?;
+                fb.apply_fill(&msg)?;
+                Ok(None)
+            }
+
+            THINS_MSG_FB_PALETTE => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let msg = decode_fb_palette(payload)?;
+                let fbs = self
+                    .framebuffers
+                    .as_deref_mut()
+                    .ok_or(THINS_ERR_UNSUPPORTED_MSG)?;
+                let fb = fbs.get_mut(&hdr.session_id).ok_or(THINS_ERR_BAD_HANDLE)?;
+                fb.apply_palette(&msg);
+                Ok(None)
+            }
+
+            THINS_MSG_FB_FLIP => {
+                let _ = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                let frame_no = decode_fb_flip(payload)?;
+                let fbs = self
+                    .framebuffers
+                    .as_deref_mut()
+                    .ok_or(THINS_ERR_UNSUPPORTED_MSG)?;
+                let fb = fbs.get_mut(&hdr.session_id).ok_or(THINS_ERR_BAD_HANDLE)?;
+                fb.flip(frame_no);
+                Ok(None)
             }
 
             THINS_MSG_CONSOLE_ATTACH => {
@@ -1321,6 +1447,20 @@ impl<'a> PacketRouter<'a> {
             status: THINS_OK,
         };
         Ok((hdr, payload))
+    }
+
+    pub fn encode_fb_input(session_id: u16, seq: u16, evt: &FbInputEvent) -> (Header, Vec<u8>) {
+        let payload = encode_fb_input(evt);
+        let hdr = Header {
+            version: THINS_PROTO_VER,
+            msg_type: THINS_MSG_FB_INPUT,
+            flags: 0,
+            session_id,
+            seq,
+            payload_len: payload.len() as u16,
+            status: THINS_OK,
+        };
+        (hdr, payload)
     }
 
     pub fn element_record_to_wire(rec: &ElementRecord) -> Result<Vec<u8>, u16> {

@@ -59,17 +59,18 @@ impl ConsoleDemoApp {
 }
 
 impl eframe::App for ConsoleDemoApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root_ui.ctx().clone();
         if !self.open {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(root_ui, |ui| {
             ui.label("80x25 ANSI Serial Console Demo — use + / - on the window bar to scale text.");
         });
 
-        self.console.show_window(ctx, &mut self.open);
+        self.console.show_window(&ctx, &mut self.open);
     }
 }
 

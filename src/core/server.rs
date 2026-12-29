@@ -27,6 +27,7 @@ use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::{Cursor, Header, Writer};
 use crate::proto::constants::*;
 use crate::state::session::SessionStore;
+use crate::ui::framebuffer::FramebufferState;
 use crate::ui::types::UiEvent;
 
 struct PendingNetOpenResult {
@@ -44,6 +45,7 @@ pub struct ServerCore {
     pub sessions: SessionStore,
     pub fs: ClientFsManager,
     pub consoles: HashMap<u16, ConsoleSessionState>,
+    pub framebuffers: HashMap<u16, FramebufferState>,
     pub net_proxy: NetProxyManager,
     pub git: GitJobManager,
     pub udp: UdpBridge,
@@ -70,6 +72,7 @@ impl ServerCore {
             sessions,
             fs,
             consoles: HashMap::new(),
+            framebuffers: HashMap::new(),
             net_proxy: NetProxyManager::new(),
             git: GitJobManager::new(),
             udp,
@@ -98,6 +101,7 @@ impl ServerCore {
         )
         .with_net_proxy(&mut self.net_proxy)
         .with_git(&mut self.git)
+        .with_framebuffers(&mut self.framebuffers)
     }
 
     /// Handles one inbound datagram: an `ACK` clears a pending retransmission; a

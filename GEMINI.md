@@ -6,9 +6,12 @@
 ## Protocol & Architecture Conventions
 - Wire format is 16-bit unsigned and 16-bit aligned (`u32` split into `lo`/`hi` `u16` words, `align2` padded strings/paths, 12-byte header).
 - Keep UI rendering decoupled via `UiHost`, `UiBackend`, and `EguiBackendAdapter`.
-- Enforce per-IP allowlisting, session quotas, and root-jailed filesystem sandboxing in `FsSandbox` / `ClientFsManager`.
+- Uses `eframe`/`egui 0.38` (`App::ui`, `Panel`, `ctx.run_ui`, `Event::ModifiersChanged`, `Id::unique`, `textures_delta.clear()` in headless tests) and `egui_dock 0.23`.
+- Enforce per-IP allowlisting, session quotas, and root-jailed filesystem sandboxing (including unconditional `.git` blocking) in `FsSandbox` / `ClientFsManager`.
+- Framebuffer layer (`THINS_CAP_FB`) uses `0x60..=0x67` (`FB_OPEN`, `FB_OPEN_RESP`, `FB_CLOSE`, `FB_RECT`, `FB_FILL`, `FB_PALETTE`, `FB_FLIP`, `FB_INPUT`).
 - Serial console message notes start at `CONSOLE_ATTACH` (`0x80`), `CONSOLE_DETACH` (`0x81`), `CONSOLE_TX` (`0x82`), and `CONSOLE_RX` (`0x83`).
 
 ## Workflow & Verification
 - Read existing files on disk before proposing edits.
 - Run `cargo test` after code changes and verify there are no compiler or test regressions.
+- Keep `README.md`, `docs/ACTIVE.md`, `docs/ARCHITECTURE_AND_PROTOCOL.md`, `docs/ROADMAP.md`, and `GEMINI.md` updated whenever protocol, architecture, dependencies, or verification status change.

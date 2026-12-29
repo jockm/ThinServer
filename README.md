@@ -9,7 +9,7 @@ A lightweight, policy-enforced **UDP File and Display-List UI Server** written i
 - **Session → Window → Tabs → Display Lists:** Each `session_id` owns one window containing multiple tabs (`tab_id`), each with its own display list and element IDs (`elem_id`).
 - **Toolkit-Agnostic UI Layer:** Uses neutral UI element and layout abstractions mapped onto **egui** via the `UiBackend` trait, keeping the wire protocol portable across toolkits and platforms (**macOS first**, plus **Linux** and **Windows**).
 - **Sandboxed File Serving:** Root-jailed `OPEN`, `CLOSE`, `STAT`, offset-addressed `READ`/`WRITE`, and **paginated `FILE_LIST`** so large directories never overwhelm small clients. Client access to `.git` paths is unconditionally blocked in both `FsSandbox` and the 9P2000 server.
-- **IDE & Layout Capabilities (v0.2.1):** Display-list element ordering, layout hints/modes (`AUTO`, `COLS`, `ROWS`), nested `GROUP` boxes, contiguous `CHOICE` groups, `READONLY`/`HIGHLIGHT` flags, viewport-only `THINS_TYPE_CODE` editor with CRC-32 sync/styles/marks, `egui_dock` docking (`LAYOUT_SET`/`LAYOUT_EVT`), `THINS_TYPE_LIST` tree views (4,096 rows), context menus, keyboard shortcuts, and opt-in host-side git (`[[clients.git]]`).
+- **IDE, Layout & Framebuffer Capabilities (`v0.3.0`, `eframe`/`egui 0.38.1`, `egui_dock 0.23.0`):** Display-list element ordering, layout hints/modes (`AUTO`, `COLS`, `ROWS`), nested `GROUP` boxes, contiguous `CHOICE` groups, `READONLY`/`HIGHLIGHT` flags, viewport-only `THINS_TYPE_CODE` editor with CRC-32 sync/styles/marks, `egui_dock` docking (`LAYOUT_SET`/`LAYOUT_EVT`), `THINS_TYPE_LIST` tree views (4,096 rows), context menus, keyboard shortcuts, opt-in host-side git (`[[clients.git]]`), and the `0x60..=0x67` framebuffer / VNC-like layer (`THINS_CAP_FB`, `RGB565`/`RGBA8888`/`INDEXED8`, `RAW`/`RLE`, pointer/keyboard input).
 
 ## Repository Layout
 
@@ -21,10 +21,11 @@ A lightweight, policy-enforced **UDP File and Display-List UI Server** written i
 - `src/fs/` — Root-jailed file I/O, `.git` blocking, and paginated directory listing (`sandbox.rs`).
 - `src/git/` — Opt-in, hardened host-side git job runner (`mod.rs`).
 - `src/net/` — UDP socket bridge, duplicate suppression with cached replies, `ACK`/retry queue, async network proxy (`proxy.rs`), and the receiver used by the network thread (`udp.rs`).
-- `src/ui/` — Toolkit-agnostic UI types (`types.rs`), renderer bridge (`ui_host.rs`), code editor buffer/sync (`code_editor.rs`), dock layout tree (`dock.rs`), list/menu/shortcut state (`items.rs`), and serial console (`serial_console.rs`).
+- `src/ui/` — Toolkit-agnostic UI types (`types.rs`), renderer bridge (`ui_host.rs`), code editor buffer/sync (`code_editor.rs`), dock layout tree (`dock.rs`), list/menu/shortcut state (`items.rs`), serial console (`serial_console.rs`), and framebuffer layer (`framebuffer.rs`).
 - `src/core/` — Packet router and `UI_EVT` serializer (`router.rs`); the shared server state and the network thread that serves datagrams as they arrive (`server.rs`).
 - `src/main.rs` — Server entry point and window (`egui` + `egui_dock`): starts the network thread, draws sessions, and sends their UI events.
-- `tests/` — Integration tests for wire/policy, `.git` blocking, host-side git, net proxy, network thread, 9P2000, UI layout, code editor, docking, lists/menus/shortcuts, and serial console.
+- `tests/` — Integration tests for wire/policy, `.git` blocking, host-side git, net proxy, network thread, 9P2000, UI layout, code editor, docking, lists/menus/shortcuts, serial console, and framebuffer (`tests/framebuffer.rs`).
+- `examples/` — Test and demo clients including `examples/test_framebuffer.rs` (`cargo run --example test_framebuffer -- 127.0.0.1:9000`).
 
 ## Getting Started
 

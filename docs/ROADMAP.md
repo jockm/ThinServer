@@ -315,15 +315,15 @@ Most gaps are in the window code (`src/main.rs`), which the existing 55 library 
 
 ---
 
-## 5. Open Questions for the ThinServer Team
+## 5. Open Questions & Decisions
 
 From `ThinServerWindowLayout.md`:
-1. Does any existing client rely on element id ordering? (Determines whether step 15 needs a tab flag.)
-2. Is "contiguous `CHOICE` elements" the right grouping rule for existing clients?
+1. **Element ordering (Step 15):** Decided — display-list order is the default precedent (programs emit elements in the order they want them shown).
+2. **Contiguous `CHOICE` grouping (Step 18):** Decided — yes, contiguous `CHOICE` elements in display-list order is the rule, consistent with #1.
 
 From `ThinServerForParticleBuilder.md`:
-3. Do you want a code editor element (`THINS_TYPE_CODE`) in ThinServer at all? ParticleBuilder's design rests on this decision.
-4. Who builds which steps — the ThinServer team, or patches from the Particle side for review?
-5. Does `egui_dock` or `egui_tiles` fit, and at which `egui` version? Upgrade `egui` first?
-6. Are any message types/constants in section 2 already reserved for other work?
-7. Can step 28 (`.git` blocking) be the default, or does any existing client legitimately write to `.git`?
+3. **Code editor element (`THINS_TYPE_CODE`):** Decided — approved and implemented.
+4. **Implementation ownership:** Decided — implemented in ThinServer.
+5. **`egui` / docking crate:** Decided — upgraded to `eframe`/`egui 0.38.1` and `egui_dock 0.23.0`.
+6. **Reserved message types/constants:** Decided — no conflicts.
+7. **`.git` blocking (Step 28):** Decided — keep unconditional `.git` blocking on by default unless a concrete need arises.
