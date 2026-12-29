@@ -1,27 +1,20 @@
 # Active Work
 
-**Active Roadmap:** `docs/ROADMAP.md` (ThinServer Window Layout & ParticleBuilder IDE — Steps 11–47)
-**Current Phase:** Complete — All Roadmap Steps (11–47) Done (`thinsrv` v0.2.0, `68/68` tests passing)
-**Source Proposals:** Particle `Documentation/Proposals/InProgress/{ThinServerWindowLayout.md,ThinServerForParticleBuilder.md,ThinServerFixesForParticleBuilder.md}`
+**Active Roadmap:** `docs/ROADMAP.md` (ThinServer Window Layout & ParticleBuilder IDE — Steps 11–53)
+**Current Phase:** Complete — All Roadmap Steps (11–53) Done (`thinsrv` v0.2.0, `79/79` tests passing)
+**Source Proposals:** Particle `Documentation/Proposals/InProgress/{ThinServerWindowLayout.md,ThinServerForParticleBuilder.md,ThinServerFixesForParticleBuilder.md,ThinServerWindowForParticleBuilder.md}`
 
 ## Active Step
-- **All phases TS-0 through TS-7 (Steps 11–47) complete and verified (`68/68` tests passing):**
-  - **TS-7 (Steps 35–47):**
-    - Extracted window rendering into `thinsrv::ui::egui_app` (`src/ui/egui_app.rs`); `src/main.rs` is now a thin wrapper.
-    - **39** — Git locked to `<project>/.git` (`GIT_DIR`/`GIT_WORK_TREE`), `GIT_LITERAL_PATHSPECS=1`, `GIT_SSH_COMMAND="ssh -o BatchMode=yes"`, `.git` required in `from_config` & `open`, process-group kill on cancel/timeout.
-    - **37** — Resent `CODE_LOAD` chunks ACK cleanly, bad UTF-8 resets `load_total`, huge `CODE_STYLE` `first_line` ignored without allocation, panic guard on `thinsrv-net`.
-    - **35** — `ServerCore::tick_code_edits` retries up to 4 in-flight edits from `unacked_edits` every `150 ms` with no retry limit until `CODE_ACK`.
-    - **38** — Window uses `core.now_ms()`, queues user keystrokes during grouped edit hold, clears `pending_client_edits` on `CONFLICT`/user edit/failing held edit.
-    - **36** — `egui_dock` tree builder seeds nested splits with real tabs and handles empty stacks with/without `THINS_DOCK_STACK_KEEP_EMPTY`.
-    - **41** — Focus-gated editor/list input with `EventFilter` and `Sense::click_and_drag`.
-    - **42** — `SessionDockState` reconciles live tabs, rebuilds on every `LAYOUT_SET`/Reset via `dock_revision`, preserves binary shares/flags/`shown_tab`, and emits `LAYOUT_EVT` only on user change at drag end.
-    - **40** — Full code editor: blinking cursor, selection highlight, arrows/word/Home/End/PageUp/PageDown/doc start/end + Shift-select, Delete/Backspace, typing replaces selection, cut/copy/paste/select-all, mouse click/drag/double-click word via `Galley`, `CODE_VIEW` scroll to cursor, cursor preserved across client edits.
-    - **43** — Tab Move/Split/Close/Close Others/Reset menus (passing node index to `drop_tab`), list row right-click menus, and editor text (`menu_no = 1`) / margin (`menu_no = 2`) right-click menus preserving selection.
-    - **44** — 0-based line indices in all messages (display number starts at `1`), disabled breakpoint (`kind = 2`) rendered as `○`, single-line typing preserves and shifts syntax runs, `CODE_STATE` emitted only on change with server clock and real `visible_line_count`.
-    - **45** — `LOG` NUL-separated (`-z`, `%H\0%an\0%at\0%s`), `SHOW` `commit\0path`, stderr separated and appended only when `exit != 0`, `GIT_WRITE` offset (`write_at`), idempotent `GIT_RUN`, timeout reports `THINS_GIT_STATE_LIMIT` (`3`).
-    - **46** — Complete field-by-field payload specifications in `docs/ARCHITECTURE_AND_PROTOCOL.md`; `thinsrv.example.toml` updated (`max_tabs_per_session = 64` + `[[clients.git]]`).
-    - **47** — `EguiBackendAdapter` uses `egui::Frame::group().begin()`/`end()` stack for nested groups and child `Ui` row frames for `AUTO`/`NEW_ROW`/`COLS` horizontal layout (verified by rendered `(x, y)` coordinates in `test_step47_rows_cols_and_group_positions`).
-  - **Next:** ParticleBuilder Phase 1 integration soak test (232 KB `kernel.act` over lossy relay) on the Particle side.
+- **All phases TS-0 through TS-8 (Steps 11–53) complete and verified (`79/79` tests passing, 0 warnings):**
+  - **TS-8 (Steps 48–53, from `ThinServerWindowForParticleBuilder.md` & `particlebuilder_window.patch`):**
+    - **48** — Moved editor background `ui.interact(..., editor_id, ...)` behind rows so clicks, double-clicks, drags, margin clicks, and right-click menus reach text/margin; recorded clicked byte offset in `CodeBuffer::menu_at` for text context menu.
+    - **49** — Added `ui.interact(..., list_id, ...)` behind list rows and `set_focus_lock_filter` for arrows so clicked lists keep keyboard focus.
+    - **50** — Fixed scroll-to-cursor math to include `ui.spacing().item_spacing.y` and scroll only when the cursor line is outside the viewport.
+    - **51** — Disabled detached floating windows via `ThinDockViewer::allowed_in_windows -> false` so tabs stay in the layout once.
+    - **52** — Added `DockLayout::move_tab_to_window_edge` for "Move to" Left/Right/Bottom Edge (25% full-window edge split).
+    - **53** — Recorded `(edit_no, first_shifted_line, delta)` in `CodeBuffer::line_edits` so stale `CODE_STYLE` maps onto moved lines (no wrong colours); stripped `\r\n`/`\r` on paste; gated multi-session shortcuts to at most one session per frame; routed live editor sends strictly through `core.tick_code_edits` to honor the 4-in-flight cap on large pastes.
+    - Added all 10 real-mouse/drag/menu/scroll tests in `tests/particlebuilder_window.rs` (`10/10` passing); updated `test_style_mark_view_state_sync` in `tests/code_editor.rs`.
+  - **Remaining manual check:** Visual check on macOS/Windows real window + dragging a tab onto each edge with the mouse.
 - **Previously completed (TS-0 through TS-6, Steps 11–34, 55/55 tests passing at `7455e3d`):**
   - **TS-0:** Steps 28, 11–14
   - **TS-1:** Steps 15–19 (`THINS_CAP_UI_LAYOUT` bit 7)

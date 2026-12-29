@@ -267,6 +267,41 @@ impl DockLayout {
         true
     }
 
+    /// Moves `tab_id` to a new stack along the whole left, right, top or bottom of the window.
+    pub fn move_tab_to_window_edge(&mut self, tab_id: u16, edge: DockDropEdge) -> bool {
+        let total: usize = self.nodes.iter().map(|n| match n { DockNode::Stack { tab_ids, .. } => tab_ids.len(), _ => 0 }).sum();
+        if matches!(edge, DockDropEdge::Center) || total < 2 {
+            return false;
+        }
+        let mut found = false;
+        for n in &mut self.nodes {
+            if let DockNode::Stack { tab_ids, shown_tab, .. } = n {
+                if let Some(p) = tab_ids.iter().position(|&t| t == tab_id) {
+                    tab_ids.remove(p);
+                    if *shown_tab == tab_id {
+                        *shown_tab = tab_ids.first().copied().unwrap_or(0);
+                    }
+                    found = true;
+                }
+            }
+        }
+        if !found {
+            return false;
+        }
+        if let Some(DockNode::Split { share, .. } | DockNode::Stack { share, .. }) = self.nodes.first_mut() {
+            *share = 750;
+        }
+        let stack = DockNode::Stack { share: 250, shown_tab: tab_id, flags: 0, tab_ids: vec![tab_id] };
+        let horizontal = matches!(edge, DockDropEdge::Left | DockDropEdge::Right);
+        self.nodes.insert(0, DockNode::Split { horizontal, share: 1000, child_count: 2 });
+        if matches!(edge, DockDropEdge::Left | DockDropEdge::Top) {
+            self.nodes.insert(1, stack);
+        } else {
+            self.nodes.push(stack);
+        }
+        true
+    }
+
     /// Level 2 docking: drops `tab_id` onto `edge` of stack node `target_node_idx`.
     /// `Center` adds it to that stack; `Left`/`Right`/`Top`/`Bottom` replaces that
     /// stack with a 2-child split containing the original stack and a new stack

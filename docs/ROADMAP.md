@@ -5,6 +5,7 @@ This roadmap consolidates two proposals from the Particle project:
 - `ThinServerWindowLayout.md` (proposed 2026-12-26) — Steps **11–19** (ParticleMan windowed UI programs)
 - `ThinServerForParticleBuilder.md` (proposed 2026-12-28) — Steps **20–29** (ParticleBuilder IDE on macOS, Linux, Windows, and ParticleMan)
 - `ThinServerFixesForParticleBuilder.md` (proposed 2026-12-28, against commit `7455e3d`) — Steps **35–47** (review findings & fixes required before ParticleBuilder can build on ThinServer 0.2.0)
+- `ThinServerWindowForParticleBuilder.md` (proposed 2026-12-28, against commit `959a38a`) — Steps **48–53** (mouse hit-testing, list focus retention, scrolling, detached dock views, window-edge Move to, stale colour mapping & polish)
 
 **Target:** ThinServer (`https://github.com/jockm/ThinServer`), protocol version 1 (baseline commit `dc41184`, v0.2.0 at `7455e3d`).  
 **Reference:** `docs/ARCHITECTURE_AND_PROTOCOL.md`
@@ -56,6 +57,12 @@ Recommended implementation order from the proposals: **28** (small, urgent stand
 | 45 | TS-7 | Align git ops (`LOG`, `SHOW`, stderr, `GIT_WRITE` offset, idempotent `GIT_RUN`, limit state) | Fixes (Smaller) | 11 | Done |
 | 46 | TS-7 | Complete protocol payload specs in `ARCHITECTURE_AND_PROTOCOL.md` & `thinsrv.example.toml` | Fixes (Document) | — | Done |
 | 47 | TS-7 | Render rows, columns, and nested `GROUP` boxes properly in the window backend | Fixes (Missing) | 7 | Done |
+| 48 | TS-8 | Fix editor mouse hit-testing (background interact before rows) & `menu_at` | Window Fixes | 8, 10 | Done |
+| 49 | TS-8 | Keep keyboard focus on clicked list (`list_id` interact + arrow focus filter) | Window Fixes | 10 | Done |
+| 50 | TS-8 | Fix editor scroll-to-cursor (`row_height + item_spacing.y`, only when offscreen) | Window Fixes | 8 | Done |
+| 51 | TS-8 | Disallow detached floating dock windows (`allowed_in_windows = false`) | Window Fixes | 9 | Done |
+| 52 | TS-8 | Make "Move to" edge split the whole window (`move_tab_to_window_edge`) | Window Fixes | 9 | Done |
+| 53 | TS-8 | Map stale `CODE_STYLE` across line edits, strip CR on paste, 1-session shortcuts, 4-in-flight pastes | Window Fixes | 8, 10 | Done |
 
 **TS-7 recommended order:** move window drawing code out of `src/main.rs` into the library first (for headless `egui::Context::run` tests), then **39** (if git is enabled for anyone), **36** and **37**, **35**, **38**, **41**, **40**, **42**, **43**, **47**, then **44**, **45**, and **46**.
 

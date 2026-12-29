@@ -402,8 +402,8 @@ fn test_style_mark_view_state_sync() {
         .unwrap();
     assert_eq!(buf.marks.get(&1), Some(&vec![3]));
 
-    // Stale CODE_STYLE (edit_no=0) must NOT overwrite line 0 (edited at 1),
-    // but SHOULD apply to unchanged line 2.
+    // Stale CODE_STYLE (edit_no=0) must NOT overwrite newly inserted line 0,
+    // and maps old lines 0..=2 forward onto their shifted positions 1..=3 (Step 53).
     let updated = buf
         .apply_style(&CodeStyleMsg {
             tab_id: 1,
@@ -426,10 +426,18 @@ fn test_style_mark_view_state_sync() {
             ],
         })
         .unwrap();
-    assert_eq!(updated, 1);
+    assert_eq!(updated, 3);
     assert!(buf.style_lines[0].is_empty());
     assert_eq!(
-        buf.style_lines[2],
+        buf.style_lines[1],
+        vec![StyleRun {
+            start: 0,
+            len: 1,
+            style: 1
+        }]
+    );
+    assert_eq!(
+        buf.style_lines[3],
         vec![StyleRun {
             start: 0,
             len: 2,

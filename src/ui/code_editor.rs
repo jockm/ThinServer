@@ -441,12 +441,18 @@ pub struct CodeBuffer {
     pub queued_user_actions: Vec<QueuedUserAction>,
     pub style_lines: Vec<Vec<StyleRun>>,
     pub line_edited_at: Vec<u32>,
+    /// Line-count shifts recorded as `(edit_no, first_shifted_line, delta)`.
+    /// Used so delayed `CODE_STYLE` messages map onto the moved lines instead
+    /// of colouring the wrong lines.
+    line_edits: Vec<(u32, usize, isize)>,
     pub marks: BTreeMap<u16, Vec<u32>>,
     pub cursor: u32,
     pub anchor: u32,
     pub top_line: u32,
     pub focus_requested: bool,
     pub scroll_to_cursor: bool,
+    /// Where in the text the context menu was opened.
+    pub menu_at: u32,
     pub pending_code_events: Vec<CodeEditMsg>,
     pub pending_margin_clicks: Vec<u32>,
     last_state_sent_ms: Option<u64>,
@@ -475,12 +481,14 @@ impl CodeBuffer {
             queued_user_actions: Vec::new(),
             style_lines: Vec::new(),
             line_edited_at: Vec::new(),
+            line_edits: Vec::new(),
             marks: BTreeMap::new(),
             cursor: 0,
             anchor: 0,
             top_line: 0,
             focus_requested: false,
             scroll_to_cursor: false,
+            menu_at: 0,
             pending_code_events: Vec::new(),
             pending_margin_clicks: Vec::new(),
             last_state_sent_ms: None,
@@ -557,6 +565,7 @@ impl CodeBuffer {
             self.queued_user_actions.clear();
             self.style_lines.clear();
             self.line_edited_at.clear();
+            self.line_edits.clear();
             self.marks.clear();
             self.cursor = 0;
             self.anchor = 0;
@@ -687,20 +696,31 @@ impl CodeBuffer {
         }
 
         let delta = new_newlines as isize - old_newlines as isize;
+        let insert_at_start = start_col == 0 && old_newlines == 0 && delta > 0;
+        let first_shifted_line = if insert_at_start {
+            start_line
+        } else {
+            start_line + 1
+        };
         if delta > 0 {
             let add = delta as usize;
-            let insert_at = start_line + 1;
             self.style_lines
-                .splice(insert_at..insert_at, std::iter::repeat_n(Vec::new(), add));
+                .splice(first_shifted_line..first_shifted_line, std::iter::repeat_n(Vec::new(), add));
             self.line_edited_at
-                .splice(insert_at..insert_at, std::iter::repeat_n(edit_no, add));
+                .splice(first_shifted_line..first_shifted_line, std::iter::repeat_n(edit_no, add));
         } else if delta < 0 {
             let rem = (-delta) as usize;
-            let remove_start = start_line + 1;
+            let remove_start = first_shifted_line;
             let remove_end = (remove_start + rem).min(self.style_lines.len());
             self.style_lines.drain(remove_start..remove_end);
             let remove_end_at = (remove_start + rem).min(self.line_edited_at.len());
             self.line_edited_at.drain(remove_start..remove_end_at);
+        }
+        if delta != 0 {
+            if self.line_edits.len() >= 512 {
+                self.line_edits.remove(0);
+            }
+            self.line_edits.push((edit_no, first_shifted_line, delta));
         }
 
         // Preserve & shift colors on single-line edits; clear only on multi-line splices.
@@ -725,7 +745,7 @@ impl CodeBuffer {
             for lines in self.marks.values_mut() {
                 for line in lines.iter_mut() {
                     let ln = *line as usize;
-                    if ln > start_line {
+                    if ln >= first_shifted_line {
                         let shifted = (ln as isize + delta).max(start_line as isize);
                         *line = shifted as u32;
                     }
@@ -765,7 +785,9 @@ impl CodeBuffer {
 
     /// Applies syntax-highlight runs from `CODE_STYLE` (`0x29`).
     /// Lines whose `line_edited_at[line] > msg.edit_no` are skipped so stale
-    /// style packets never overwrite freshly edited lines.
+    /// style packets never overwrite freshly edited lines. Stale `edit_no`
+    /// line indices are mapped forward through recorded line-count changes so
+    /// colours follow their lines.
     pub fn apply_style(&mut self, msg: &CodeStyleMsg) -> Result<usize, u16> {
         if msg.generation != self.generation {
             return Ok(0);
@@ -775,17 +797,37 @@ impl CodeBuffer {
         if first >= max_lines {
             return Ok(0);
         }
-        let end = first.saturating_add(msg.lines.len()).min(max_lines);
-        if self.style_lines.len() < end {
-            self.style_lines.resize(end, Vec::new());
-        }
-        if self.line_edited_at.len() < end {
-            self.line_edited_at.resize(end, 0);
-        }
-        let count = end - first;
         let mut updated = 0usize;
-        for (i, runs) in msg.lines.iter().take(count).enumerate() {
-            let line_idx = first + i;
+        for (i, runs) in msg.lines.iter().enumerate() {
+            let mut mapped: Option<usize> = Some(first.saturating_add(i));
+            for &(e_no, first_shifted, delta) in &self.line_edits {
+                if e_no <= msg.edit_no {
+                    continue;
+                }
+                let Some(cur) = mapped else { break };
+                if delta > 0 {
+                    if cur >= first_shifted {
+                        mapped = Some(cur.saturating_add(delta as usize));
+                    }
+                } else if delta < 0 {
+                    let rem = (-delta) as usize;
+                    if cur >= first_shifted && cur < first_shifted.saturating_add(rem) {
+                        mapped = None;
+                    } else if cur >= first_shifted.saturating_add(rem) {
+                        mapped = Some(cur - rem);
+                    }
+                }
+            }
+            let Some(line_idx) = mapped else { continue };
+            if line_idx >= max_lines {
+                continue;
+            }
+            if self.style_lines.len() <= line_idx {
+                self.style_lines.resize(line_idx + 1, Vec::new());
+            }
+            if self.line_edited_at.len() <= line_idx {
+                self.line_edited_at.resize(line_idx + 1, 0);
+            }
             if self.line_edited_at[line_idx] > msg.edit_no {
                 continue;
             }

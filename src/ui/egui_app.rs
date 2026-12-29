@@ -942,6 +942,11 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
             });
         }
 
+        let bg = egui::Rect::from_min_size(ui.available_rect_before_wrap().min, egui::vec2(ui.available_width(), avail_h));
+        let bg_resp = ui.interact(bg, editor_id, egui::Sense::click_and_drag());
+        if bg_resp.clicked() || bg_resp.drag_started() {
+            ui.memory_mut(|m| m.request_focus(editor_id));
+        }
         // Flush any queued user edits once a grouped client edit hold expires.
         if !effective_readonly && !buf.is_typing_locked(now_ms) && !buf.queued_user_actions.is_empty() {
             let queued = std::mem::take(&mut buf.queued_user_actions);
@@ -988,6 +993,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                         }
                     }
                     egui::Event::Paste(t) => {
+                        let t = t.replace("\r\n", "\n").replace('\r', "\n");
                         if !effective_readonly && !t.is_empty() {
                             if locked {
                                 buf.queued_user_actions.push(QueuedUserAction::Insert(t));
@@ -1153,8 +1159,13 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
 
         if buf.scroll_to_cursor {
             let cur_line = code_byte_to_line(buf, buf.cursor as usize);
-            let target_y = (cur_line as f32 * row_height - avail_h * 0.3).max(0.0);
-            scroll = scroll.vertical_scroll_offset(target_y);
+            let rh = row_height + ui.spacing().item_spacing.y;
+            let vis = (avail_h / rh) as usize;
+            let top = buf.top_line as usize;
+            if cur_line < top + 1 || cur_line + 2 > top + vis {
+                let target_y = (cur_line as f32 * rh - avail_h * 0.3).max(0.0);
+                scroll = scroll.vertical_scroll_offset(target_y);
+            }
             buf.scroll_to_cursor = false;
         }
 
@@ -1389,6 +1400,13 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                         }
                     }
 
+                    if text_resp.secondary_clicked() {
+                        if let Some(p) = text_resp.interact_pointer_pos() {
+                            let cc = galley.cursor_from_pos(p - text_pos).ccursor.index;
+                            let b = line_text.char_indices().nth(cc).map_or(line_text.len(), |(b, _)| b);
+                            buf.menu_at = (*line_byte_start + b) as u32;
+                        }
+                    }
                     // Right-click menu on editor text (menu_no = 1), preserving selection (Step 43).
                     if let Some(mstore) = menus {
                         if let Some(entries) = mstore.get(tab_id, elem_id, 1) {
@@ -1409,7 +1427,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                                             elem_id,
                                             kind: THINS_ITEM_EVT_MENU,
                                             entry_id: e.entry_id,
-                                            item: buf.cursor,
+                                            item: buf.menu_at,
                                         });
                                         cui.close_menu();
                                     }
@@ -1427,10 +1445,6 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                 }
             }
         });
-        let bg_resp = ui.interact(out.inner_rect, editor_id, egui::Sense::click_and_drag());
-        if bg_resp.clicked() || bg_resp.drag_started() {
-            ui.memory_mut(|m| m.request_focus(editor_id));
-        }
         self.pending_item_events.extend(menu_events);
         self.last_code_vis_lines = vis_lines_out;
         self.last_rect = Some(out.inner_rect);
@@ -1447,7 +1461,14 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         let mut menu_events: Vec<ItemEvtMsg> = Vec::new();
         let ui = self.current_ui();
         let list_id = ui.make_persistent_id(("list_tree_widget", tab_id, elem_id));
+        let bg = egui::Rect::from_min_size(ui.available_rect_before_wrap().min, egui::vec2(ui.available_width(), ui.available_height().max(160.0)));
+        if ui.interact(bg, list_id, egui::Sense::click()).clicked() {
+            ui.memory_mut(|m| m.request_focus(list_id));
+        }
         let has_focus = ui.memory(|m| m.has_focus(list_id));
+        if has_focus {
+            ui.memory_mut(|m| m.set_focus_lock_filter(list_id, egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false }));
+        }
         let visible = tree.visible_rows();
         let row_height = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
         let mut emit: Vec<ItemEvtMsg> = Vec::new();
@@ -1874,6 +1895,7 @@ pub struct ThinDockViewer<'a> {
 #[derive(Debug, Clone)]
 pub enum TabDockAction {
     SplitEdge { tab_id: u16, edge: DockDropEdge },
+    WindowEdge { tab_id: u16, edge: DockDropEdge },
     MoveToTab { tab_id: u16, target_tab: u16 },
     CloseOthers { keep_tab: u16 },
 }
@@ -1917,6 +1939,11 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
             .tabs
             .get(tab_id)
             .is_some_and(|t| t.is_closable())
+    }
+
+    fn allowed_in_windows(&self, _tab_id: &mut Self::Tab) -> bool {
+        // A view in a window of its own isn't part of the layout message.
+        false
     }
 
     fn on_close(&mut self, tab_id: &mut Self::Tab) -> bool {
@@ -1971,21 +1998,21 @@ impl<'a> egui_dock::TabViewer for ThinDockViewer<'a> {
         }
         ui.menu_button("Move to", |mui| {
             if mui.button("Left Edge").clicked() {
-                self.dock_action = Some(TabDockAction::SplitEdge {
+                self.dock_action = Some(TabDockAction::WindowEdge {
                     tab_id: *tab_id,
                     edge: DockDropEdge::Left,
                 });
                 mui.close_menu();
             }
             if mui.button("Right Edge").clicked() {
-                self.dock_action = Some(TabDockAction::SplitEdge {
+                self.dock_action = Some(TabDockAction::WindowEdge {
                     tab_id: *tab_id,
                     edge: DockDropEdge::Right,
                 });
                 mui.close_menu();
             }
             if mui.button("Bottom Edge").clicked() {
-                self.dock_action = Some(TabDockAction::SplitEdge {
+                self.dock_action = Some(TabDockAction::WindowEdge {
                     tab_id: *tab_id,
                     edge: DockDropEdge::Bottom,
                 });
@@ -2222,6 +2249,14 @@ pub fn render_session_in_ui(
                             }
                         }
                     }
+                    TabDockAction::WindowEdge { tab_id, edge } => {
+                        if let Some(cur) = &mut sess.dock_layout {
+                            if cur.move_tab_to_window_edge(tab_id, edge) {
+                                sess.dock_revision = sess.dock_revision.wrapping_add(1);
+                                sess.pending_layout_event = Some(cur.clone());
+                            }
+                        }
+                    }
                     TabDockAction::MoveToTab { tab_id, target_tab } => {
                         if let Some(cur) = &mut sess.dock_layout {
                             let target_idx = cur.nodes.iter().position(|n| {
@@ -2415,11 +2450,7 @@ impl eframe::App for ThinServerApp {
 
             let mut extra_packets: Vec<(std::net::Ipv4Addr, u16, u16, u8, u16, Vec<u8>)> =
                 Vec::new();
-            let focus_sid = if session_ids.len() == 1 {
-                session_ids.first().copied()
-            } else {
-                None
-            };
+            let focus_sid = session_ids.first().copied();
             egui::CentralPanel::default().show(ctx, |ui| {
                 if session_ids.is_empty() {
                     ui.heading("Universal Thin Server");
@@ -2431,7 +2462,8 @@ impl eframe::App for ThinServerApp {
                     let is_console_open = self.console_open.entry(sid).or_insert(false);
                     let console_attached = core.consoles.get(&sid).is_some_and(|c| c.attached);
                     if let Some(sess) = core.sessions.sessions.get_mut(&sid) {
-                        let emit_shortcuts = focus_sid.is_none_or(|f| f == sid);
+                        // Deliver shortcuts to at most one session per frame (Step 53).
+                        let emit_shortcuts = focus_sid == Some(sid);
                         render_session_in_ui(
                             ui,
                             sess,
@@ -2466,24 +2498,10 @@ impl eframe::App for ThinServerApp {
                                 ));
                             }
                         }
-                        // Step 35: send newly typed edits immediately and mark them sent
-                        // so ServerCore::tick retries them from `unacked_edits` every 150 ms.
-                        while let Some(ce) = sess.pending_code_events.pop_front() {
-                            if let Some(buf) = sess.code_buffers.get_mut(ce.tab_id, ce.elem_id) {
-                                buf.mark_edit_sent(ce.edit_no, now_ms);
-                            }
-                            let flags = if ce.more { THINS_FLAG_MORE } else { 0 };
-                            if let Ok(p) = crate::ui::code_editor::encode_code_edit(&ce) {
-                                extra_packets.push((
-                                    sess.owner_ip,
-                                    sess.reply_port,
-                                    sid,
-                                    THINS_MSG_CODE_EVT,
-                                    flags,
-                                    p,
-                                ));
-                            }
-                        }
+                        // Step 35 & 53: edits are sent solely via `core.tick_code_edits`
+                        // so newly typed edits go out immediately while honoring the
+                        // `THINS_CODE_MAX_IN_FLIGHT` (4) window even on large pastes.
+                        sess.pending_code_events.clear();
                         while let Some(cs) = sess.pending_code_states.pop_front() {
                             extra_packets.push((
                                 sess.owner_ip,
@@ -2499,6 +2517,7 @@ impl eframe::App for ThinServerApp {
             });
 
             core.send_ui_events(events_to_send);
+            core.tick_code_edits(now_ms);
             for (ip, port, sid, msg_type, flags, payload) in extra_packets {
                 core.send_session_msg(ip, port, sid, msg_type, flags, &payload);
             }
