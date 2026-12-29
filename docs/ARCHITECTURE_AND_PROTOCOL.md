@@ -1,4 +1,4 @@
-# Universal Thin Server (`thinsrv` v0.2.0) — Architecture, Intent & Wire Protocol Specification
+# Universal Thin Server (`thinsrv` v0.2.1) — Architecture, Intent & Wire Protocol Specification
 
 ## 1. Intent & Design Philosophy
 

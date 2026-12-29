@@ -9,7 +9,7 @@ A lightweight, policy-enforced **UDP File and Display-List UI Server** written i
 - **Session → Window → Tabs → Display Lists:** Each `session_id` owns one window containing multiple tabs (`tab_id`), each with its own display list and element IDs (`elem_id`).
 - **Toolkit-Agnostic UI Layer:** Uses neutral UI element and layout abstractions mapped onto **egui** via the `UiBackend` trait, keeping the wire protocol portable across toolkits and platforms (**macOS first**, plus **Linux** and **Windows**).
 - **Sandboxed File Serving:** Root-jailed `OPEN`, `CLOSE`, `STAT`, offset-addressed `READ`/`WRITE`, and **paginated `FILE_LIST`** so large directories never overwhelm small clients. Client access to `.git` paths is unconditionally blocked in both `FsSandbox` and the 9P2000 server.
-- **IDE & Layout Capabilities (v0.2.0):** Display-list element ordering, layout hints/modes (`AUTO`, `COLS`, `ROWS`), nested `GROUP` boxes, contiguous `CHOICE` groups, `READONLY`/`HIGHLIGHT` flags, viewport-only `THINS_TYPE_CODE` editor with CRC-32 sync/styles/marks, `egui_dock` docking (`LAYOUT_SET`/`LAYOUT_EVT`), `THINS_TYPE_LIST` tree views (4,096 rows), context menus, keyboard shortcuts, and opt-in host-side git (`[[clients.git]]`).
+- **IDE & Layout Capabilities (v0.2.1):** Display-list element ordering, layout hints/modes (`AUTO`, `COLS`, `ROWS`), nested `GROUP` boxes, contiguous `CHOICE` groups, `READONLY`/`HIGHLIGHT` flags, viewport-only `THINS_TYPE_CODE` editor with CRC-32 sync/styles/marks, `egui_dock` docking (`LAYOUT_SET`/`LAYOUT_EVT`), `THINS_TYPE_LIST` tree views (4,096 rows), context menus, keyboard shortcuts, and opt-in host-side git (`[[clients.git]]`).
 
 ## Repository Layout
 
