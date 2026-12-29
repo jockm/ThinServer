@@ -57,6 +57,12 @@ pub trait UiBackend {
     fn set_element_style(&mut self, _readonly: bool, _highlight: bool) {}
     fn draw_code(&mut self, _buf: &mut CodeBuffer, _disabled: bool, _readonly: bool) {}
     fn draw_list(&mut self, _tab_id: u16, _elem_id: u16, _tree: &mut ListTree, _disabled: bool) {}
+    fn now_ms(&self) -> u64 {
+        0
+    }
+    fn last_code_visible_lines(&self) -> u16 {
+        0
+    }
 }
 
 /// Default visible pixel height for `THINS_TYPE_LOG` elements.
@@ -474,13 +480,9 @@ impl UiHost {
                                         item: line_no,
                                     });
                             }
-                            if let Some(st) = buf.take_state_if_due(
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_millis() as u64,
-                                0,
-                            ) {
+                            let now_ms = backend.now_ms();
+                            let vis_lines = backend.last_code_visible_lines();
+                            if let Some(st) = buf.take_state_if_due(now_ms, vis_lines) {
                                 session.pending_code_states.push_back(st);
                             }
                         }

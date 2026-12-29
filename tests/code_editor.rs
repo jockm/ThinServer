@@ -443,8 +443,10 @@ fn test_style_mark_view_state_sync() {
     assert_eq!(buf.anchor, 2);
     assert!(buf.focus_requested);
 
-    // CODE_STATE rate-limited to <= 10 Hz (100 ms interval).
+    // CODE_STATE rate-limited to <= 10 Hz (100 ms interval) and suppressed when unchanged (Step 44).
     assert!(buf.take_state_if_due(100, 10).is_some());
     assert!(buf.take_state_if_due(150, 10).is_none());
+    assert!(buf.take_state_if_due(200, 10).is_none());
+    buf.cursor = 0;
     assert!(buf.take_state_if_due(200, 10).is_some());
 }

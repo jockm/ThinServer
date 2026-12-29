@@ -417,6 +417,14 @@ pub fn decode_code_state(payload: &[u8]) -> Result<CodeStateMsg, u16> {
     })
 }
 
+/// A user edit action queued while a grouped client edit temporarily holds typing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueuedUserAction {
+    Insert(String),
+    Backspace,
+    Delete,
+}
+
 /// Server-side code buffer state for a single `(tab_id, elem_id)` element.
 #[derive(Debug, Clone)]
 pub struct CodeBuffer {
@@ -428,7 +436,9 @@ pub struct CodeBuffer {
     pub server_edit_no: u32,
     pub client_edit_no: u32,
     pub unacked_edits: VecDeque<CodeEditMsg>,
+    pub edit_last_sent_ms: BTreeMap<u32, u64>,
     pub pending_client_edits: BTreeMap<u32, CodeEditMsg>,
+    pub queued_user_actions: Vec<QueuedUserAction>,
     pub style_lines: Vec<Vec<StyleRun>>,
     pub line_edited_at: Vec<u32>,
     pub marks: BTreeMap<u16, Vec<u32>>,
@@ -436,9 +446,11 @@ pub struct CodeBuffer {
     pub anchor: u32,
     pub top_line: u32,
     pub focus_requested: bool,
+    pub scroll_to_cursor: bool,
     pub pending_code_events: Vec<CodeEditMsg>,
     pub pending_margin_clicks: Vec<u32>,
     last_state_sent_ms: Option<u64>,
+    last_state_snapshot: Option<(u32, u32, u32, u16, u32)>,
     load_total: Option<u32>,
     load_buf: Vec<u8>,
     received_ranges: Vec<(u32, u32)>,
@@ -458,7 +470,9 @@ impl CodeBuffer {
             server_edit_no: 0,
             client_edit_no: 0,
             unacked_edits: VecDeque::new(),
+            edit_last_sent_ms: BTreeMap::new(),
             pending_client_edits: BTreeMap::new(),
+            queued_user_actions: Vec::new(),
             style_lines: Vec::new(),
             line_edited_at: Vec::new(),
             marks: BTreeMap::new(),
@@ -466,9 +480,11 @@ impl CodeBuffer {
             anchor: 0,
             top_line: 0,
             focus_requested: false,
+            scroll_to_cursor: false,
             pending_code_events: Vec::new(),
             pending_margin_clicks: Vec::new(),
             last_state_sent_ms: None,
+            last_state_snapshot: None,
             load_total: None,
             load_buf: Vec::new(),
             received_ranges: Vec::new(),
@@ -521,6 +537,11 @@ impl CodeBuffer {
             return Ok(false);
         }
 
+        // If this generation is already completely loaded, treat resent chunks as a no-op ACK.
+        if self.loaded && msg.generation == self.generation && self.load_total == Some(msg.total) {
+            return Ok(true);
+        }
+
         // A new generation resets the buffer and edit counters.
         if msg.generation > self.generation || self.load_total != Some(msg.total) {
             self.generation = msg.generation;
@@ -531,7 +552,9 @@ impl CodeBuffer {
             self.server_edit_no = 0;
             self.client_edit_no = 0;
             self.unacked_edits.clear();
+            self.edit_last_sent_ms.clear();
             self.pending_client_edits.clear();
+            self.queued_user_actions.clear();
             self.style_lines.clear();
             self.line_edited_at.clear();
             self.marks.clear();
@@ -540,6 +563,7 @@ impl CodeBuffer {
             self.top_line = 0;
             self.focus_requested = false;
             self.last_state_sent_ms = None;
+            self.last_state_snapshot = None;
             self.grouped_lock_until_ms = None;
         }
 
@@ -549,8 +573,14 @@ impl CodeBuffer {
         }
 
         if total == 0 || self.is_load_complete(msg.total) {
-            let loaded_text =
-                String::from_utf8(std::mem::take(&mut self.load_buf)).map_err(|_| THINS_ERR_BAD_PACKET)?;
+            let loaded_text = match String::from_utf8(std::mem::take(&mut self.load_buf)) {
+                Ok(t) => t,
+                Err(_) => {
+                    self.load_total = None;
+                    self.received_ranges.clear();
+                    return Err(THINS_ERR_BAD_PACKET);
+                }
+            };
             self.text = loaded_text;
             self.loaded = true;
             self.line_starts_dirty = true;
@@ -596,9 +626,54 @@ impl CodeBuffer {
         Ok(())
     }
 
+    fn shift_runs_in_line(runs: &mut Vec<StyleRun>, col: usize, removed: usize, inserted: usize) {
+        let rem_end = col.saturating_add(removed);
+        let delta = inserted as isize - removed as isize;
+        let mut out = Vec::with_capacity(runs.len());
+        for mut r in runs.drain(..) {
+            let rs = r.start as usize;
+            let re = rs.saturating_add(r.len as usize);
+            if re <= col {
+                // Strictly before edit.
+                out.push(r);
+            } else if rs >= rem_end {
+                // Strictly after edit: shift right/left by delta.
+                let new_s = (rs as isize + delta).max(0) as u16;
+                r.start = new_s;
+                out.push(r);
+            } else if rs <= col && re >= rem_end {
+                // Edit lies entirely inside this run: grow/shrink it so new chars keep its color.
+                let new_len = (r.len as isize + delta).max(0) as u16;
+                if new_len > 0 {
+                    r.len = new_len;
+                    out.push(r);
+                }
+            } else if rs < col {
+                // Overlaps left side of edit: extend to end of inserted text.
+                let new_len = (col - rs).saturating_add(inserted);
+                if new_len > 0 {
+                    r.len = new_len.min(u16::MAX as usize) as u16;
+                    out.push(r);
+                }
+            } else {
+                // Overlaps right side of edit: keep trailing tail after inserted text.
+                let tail = re.saturating_sub(rem_end);
+                if tail > 0 {
+                    r.start = col.saturating_add(inserted).min(u16::MAX as usize) as u16;
+                    r.len = tail.min(u16::MAX as usize) as u16;
+                    out.push(r);
+                }
+            }
+        }
+        *runs = out;
+    }
+
     fn shift_lines_after_edit(
         &mut self,
         start_line: usize,
+        start_col: usize,
+        removed_bytes: usize,
+        inserted_bytes: usize,
         old_newlines: usize,
         new_newlines: usize,
         edit_no: u32,
@@ -628,15 +703,24 @@ impl CodeBuffer {
             self.line_edited_at.drain(remove_start..remove_end_at);
         }
 
-        // Clear style and record edit_no on the modified line itself.
+        // Preserve & shift colors on single-line edits; clear only on multi-line splices.
         if start_line < self.style_lines.len() {
-            self.style_lines[start_line].clear();
+            if old_newlines == 0 && new_newlines == 0 {
+                Self::shift_runs_in_line(
+                    &mut self.style_lines[start_line],
+                    start_col,
+                    removed_bytes,
+                    inserted_bytes,
+                );
+            } else {
+                self.style_lines[start_line].clear();
+            }
         }
         if start_line < self.line_edited_at.len() {
             self.line_edited_at[start_line] = edit_no;
         }
 
-        // Shift margin marks below the edited line.
+        // Shift margin marks below the edited line (0-based line indices).
         if delta != 0 {
             for lines in self.marks.values_mut() {
                 for line in lines.iter_mut() {
@@ -647,6 +731,26 @@ impl CodeBuffer {
                     }
                 }
             }
+        }
+    }
+
+    fn adjust_offset_for_edit(off: u32, at: usize, removed: usize, inserted: usize) -> u32 {
+        let o = off as usize;
+        let rem_end = at.saturating_add(removed);
+        if o <= at {
+            off
+        } else if o >= rem_end {
+            (o - removed).saturating_add(inserted) as u32
+        } else {
+            at.saturating_add(inserted) as u32
+        }
+    }
+
+    fn line_start_for_byte(&self, byte_off: usize) -> usize {
+        let end = byte_off.min(self.text.len());
+        match self.text.as_bytes()[..end].iter().rposition(|&b| b == b'\n') {
+            Some(pos) => pos + 1,
+            None => 0,
         }
     }
 
@@ -667,15 +771,20 @@ impl CodeBuffer {
             return Ok(0);
         }
         let first = msg.first_line as usize;
-        let needed = first.saturating_add(msg.lines.len());
-        if self.style_lines.len() < needed {
-            self.style_lines.resize(needed, Vec::new());
+        let max_lines = self.line_count();
+        if first >= max_lines {
+            return Ok(0);
         }
-        if self.line_edited_at.len() < needed {
-            self.line_edited_at.resize(needed, 0);
+        let end = first.saturating_add(msg.lines.len()).min(max_lines);
+        if self.style_lines.len() < end {
+            self.style_lines.resize(end, Vec::new());
         }
+        if self.line_edited_at.len() < end {
+            self.line_edited_at.resize(end, 0);
+        }
+        let count = end - first;
         let mut updated = 0usize;
-        for (i, runs) in msg.lines.iter().enumerate() {
+        for (i, runs) in msg.lines.iter().take(count).enumerate() {
             let line_idx = first + i;
             if self.line_edited_at[line_idx] > msg.edit_no {
                 continue;
@@ -707,21 +816,34 @@ impl CodeBuffer {
         let max_off = self.text.len() as u32;
         self.cursor = msg.cursor.min(max_off);
         self.anchor = msg.anchor.min(max_off);
+        self.scroll_to_cursor = true;
         if (msg.flags & THINS_CODE_VIEW_FLAG_FOCUS) != 0 {
             self.focus_requested = true;
         }
         Ok(())
     }
 
-    /// Builds a `CODE_STATE` (`0x32`) message if at least
-    /// `THINS_CODE_STATE_MIN_INTERVAL_MS` has elapsed since the previous one (≤10 Hz).
+    /// Builds a `CODE_STATE` (`0x32`) message only when cursor, selection, view,
+    /// or edit number has changed and at least `THINS_CODE_STATE_MIN_INTERVAL_MS`
+    /// has elapsed since the previous one (≤10 Hz).
     pub fn take_state_if_due(&mut self, now_ms: u64, visible_line_count: u16) -> Option<CodeStateMsg> {
+        let snap = (
+            self.top_line,
+            self.cursor,
+            self.anchor,
+            visible_line_count,
+            self.server_edit_no,
+        );
+        if self.last_state_snapshot == Some(snap) {
+            return None;
+        }
         if let Some(last) = self.last_state_sent_ms {
             if now_ms.saturating_sub(last) < THINS_CODE_STATE_MIN_INTERVAL_MS {
                 return None;
             }
         }
         self.last_state_sent_ms = Some(now_ms);
+        self.last_state_snapshot = Some(snap);
         Some(CodeStateMsg {
             tab_id: self.tab_id,
             elem_id: self.elem_id,
@@ -748,6 +870,8 @@ impl CodeBuffer {
         if self.is_typing_locked(now_ms) {
             return Err(THINS_ERR_CONFLICT);
         }
+        // Any held out-of-order client edits now have a stale `base`.
+        self.pending_client_edits.clear();
         let at_usize = at as usize;
         let rem_usize = removed as usize;
         let new_len = self
@@ -761,6 +885,7 @@ impl CodeBuffer {
         }
 
         let start_line = self.byte_to_line(at_usize);
+        let start_col = at_usize.saturating_sub(self.line_start_for_byte(at_usize));
         let old_newlines = at_usize
             .checked_add(rem_usize)
             .and_then(|end| self.text.as_bytes().get(at_usize..end))
@@ -770,7 +895,15 @@ impl CodeBuffer {
         Self::apply_splice(&mut self.text, at_usize, rem_usize, data)?;
         self.line_starts_dirty = true;
         let next_edit_no = self.server_edit_no.wrapping_add(1);
-        self.shift_lines_after_edit(start_line, old_newlines, new_newlines, next_edit_no);
+        self.shift_lines_after_edit(
+            start_line,
+            start_col,
+            rem_usize,
+            data.len(),
+            old_newlines,
+            new_newlines,
+            next_edit_no,
+        );
 
         let mut emitted = Vec::new();
         if data.len() <= THINS_CODE_MAX_EDIT_DATA_BYTES {
@@ -855,29 +988,66 @@ impl CodeBuffer {
         let mut cur = msg.clone();
         loop {
             if cur.base != self.server_edit_no {
-                return Err(THINS_ERR_CONFLICT);
+                self.pending_client_edits.clear();
+                if applied == 0 {
+                    return Err(THINS_ERR_CONFLICT);
+                }
+                break;
             }
-            let new_len = self
+            let new_len = match self
                 .text
                 .len()
                 .checked_sub(cur.removed as usize)
                 .and_then(|l| l.checked_add(cur.data.len()))
-                .ok_or(THINS_ERR_BAD_PACKET)?;
+            {
+                Some(n) => n,
+                None => {
+                    self.pending_client_edits.clear();
+                    if applied == 0 {
+                        return Err(THINS_ERR_BAD_PACKET);
+                    }
+                    break;
+                }
+            };
             if new_len > max_elem_bytes {
-                return Err(THINS_ERR_QUOTA_EXCEEDED);
+                self.pending_client_edits.clear();
+                if applied == 0 {
+                    return Err(THINS_ERR_QUOTA_EXCEEDED);
+                }
+                break;
             }
             let at_u = cur.at as usize;
             let rem_u = cur.removed as usize;
             let start_line = self.byte_to_line(at_u);
+            let start_col = at_u.saturating_sub(self.line_start_for_byte(at_u));
             let old_nl = at_u
                 .checked_add(rem_u)
                 .and_then(|end| self.text.as_bytes().get(at_u..end))
                 .map(Self::count_newlines)
                 .unwrap_or(0);
             let new_nl = Self::count_newlines(&cur.data);
-            Self::apply_splice(&mut self.text, at_u, rem_u, &cur.data)?;
+            if let Err(e) = Self::apply_splice(&mut self.text, at_u, rem_u, &cur.data) {
+                self.pending_client_edits.clear();
+                if applied == 0 {
+                    return Err(e);
+                }
+                break;
+            }
             self.line_starts_dirty = true;
-            self.shift_lines_after_edit(start_line, old_nl, new_nl, self.server_edit_no);
+            self.shift_lines_after_edit(
+                start_line,
+                start_col,
+                rem_u,
+                cur.data.len(),
+                old_nl,
+                new_nl,
+                self.server_edit_no,
+            );
+            // Keep cursor and anchor on the same character across client edits.
+            self.cursor = Self::adjust_offset_for_edit(self.cursor, at_u, rem_u, cur.data.len())
+                .min(self.text.len() as u32);
+            self.anchor = Self::adjust_offset_for_edit(self.anchor, at_u, rem_u, cur.data.len())
+                .min(self.text.len() as u32);
             self.client_edit_no = cur.edit_no;
             applied += 1;
 
@@ -907,13 +1077,39 @@ impl CodeBuffer {
             .front()
             .is_some_and(|e| e.edit_no <= edit_no)
         {
-            self.unacked_edits.pop_front();
+            if let Some(removed) = self.unacked_edits.pop_front() {
+                self.edit_last_sent_ms.remove(&removed.edit_no);
+            }
         }
     }
 
     /// Returns up to `THINS_CODE_MAX_IN_FLIGHT` unacknowledged edits ready to send.
     pub fn edits_in_flight(&self) -> impl Iterator<Item = &CodeEditMsg> {
         self.unacked_edits.iter().take(THINS_CODE_MAX_IN_FLIGHT)
+    }
+
+    /// Marks `edit_no` as having been transmitted at `now_ms`.
+    pub fn mark_edit_sent(&mut self, edit_no: u32, now_ms: u64) {
+        self.edit_last_sent_ms.insert(edit_no, now_ms);
+    }
+
+    /// Returns edits in flight that have never been sent or were last sent at least
+    /// `retry_ms` milliseconds ago, updating their last-sent timestamp to `now_ms`.
+    pub fn take_due_edits(&mut self, now_ms: u64, retry_ms: u64) -> Vec<CodeEditMsg> {
+        let mut due = Vec::new();
+        for edit in self.unacked_edits.iter().take(THINS_CODE_MAX_IN_FLIGHT) {
+            let should_send = match self.edit_last_sent_ms.get(&edit.edit_no) {
+                None => true,
+                Some(&last) => now_ms.saturating_sub(last) >= retry_ms,
+            };
+            if should_send {
+                due.push(edit.clone());
+            }
+        }
+        for edit in &due {
+            self.edit_last_sent_ms.insert(edit.edit_no, now_ms);
+        }
+        due
     }
 
     /// Builds a `CODE_CHECK_RESP` with IEEE CRC-32 over the current buffer.
@@ -999,6 +1195,10 @@ impl CodeBufferStore {
 
     pub fn get_mut(&mut self, tab_id: u16, elem_id: u16) -> Option<&mut CodeBuffer> {
         self.buffers.get_mut(&(tab_id, elem_id))
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut CodeBuffer> {
+        self.buffers.values_mut()
     }
 
     pub fn get_or_create(&mut self, tab_id: u16, elem_id: u16) -> &mut CodeBuffer {

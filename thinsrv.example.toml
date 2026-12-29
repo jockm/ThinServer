@@ -3,7 +3,7 @@ enforce_allowlist = true
 default_root_dir = "./thinsrv_root"
 default_read_only = false
 max_sessions = 32
-max_tabs_per_session = 16
+max_tabs_per_session = 64
 max_elems_per_tab = 128
 max_open_files_per_session = 16
 session_idle_timeout_ms = 60000
@@ -12,6 +12,11 @@ session_idle_timeout_ms = 60000
 ip = "127.0.0.1"
 root_dir = "./thinsrv_root/local"
 read_only = false
+
+# Optional host-side git access (off by default, opt-in per client IP and project):
+# [[clients.git]]
+# project = "my_project"
+# allow = ["read", "commit", "remote"]
 
 [[clients]]
 ip = "192.168.1.50"

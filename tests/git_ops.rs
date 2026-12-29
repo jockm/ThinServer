@@ -258,3 +258,180 @@ fn test_router_git_cap_per_client() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_step39_git_refuses_missing_dot_git_inside_outer_repo() {
+    let outer = unique_temp_dir("outer_repo");
+    init_test_repo(&outer);
+    fs::write(outer.join("outer.txt"), b"outer\n").unwrap();
+    let sub = outer.join("subproj");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("inner.txt"), b"inner\n").unwrap();
+
+    // Commit outer.txt in the outer repo so HEAD exists.
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&outer)
+        .args(["add", "outer.txt"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&outer)
+        .args(["commit", "-m", "outer init"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let head_before = Command::new("git")
+        .arg("-C")
+        .arg(&outer)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap()
+        .stdout;
+
+    // 1. from_config ignores a project without `.git`.
+    let cfg: ServerConfig = toml::from_str(&format!(
+        r#"
+[[clients]]
+ip = "127.0.0.1"
+root_dir = "{}"
+
+[[clients.git]]
+project = "subproj"
+allow = ["read", "commit"]
+"#,
+        outer.display().to_string().replace('\\', "\\\\")
+    ))
+    .unwrap();
+    let cfg_mgr = GitJobManager::from_config(&cfg);
+    assert!(!cfg_mgr.client_has_git(Ipv4Addr::new(127, 0, 0, 1)));
+
+    // 2. open() also refuses even if a grant was registered directly.
+    let ip = Ipv4Addr::new(127, 0, 0, 1);
+    let mut mgr = GitJobManager::new();
+    mgr.register_grant(
+        ip,
+        "subproj".to_string(),
+        ClientGitGrant {
+            project_dir: sub.clone(),
+            allow_read: true,
+            allow_commit: true,
+            allow_remote: false,
+        },
+    );
+    assert_eq!(
+        mgr.open(ip, 1, "subproj", THINS_GIT_OP_STATUS, 0),
+        Err(THINS_ERR_ACCESS_DENIED)
+    );
+    assert_eq!(
+        mgr.open(ip, 1, "subproj", THINS_GIT_OP_STAGE, 0),
+        Err(THINS_ERR_ACCESS_DENIED)
+    );
+
+    // Outer repo HEAD is unchanged.
+    let head_after = Command::new("git")
+        .arg("-C")
+        .arg(&outer)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(head_before, head_after);
+
+    let _ = fs::remove_dir_all(&outer);
+}
+
+#[test]
+fn test_step39_git_refuses_fake_repo_in_project_root() {
+    let root = unique_temp_dir("fake_repo");
+    let proj = root.join("proj");
+    fs::create_dir_all(proj.join("objects")).unwrap();
+    fs::create_dir_all(proj.join("refs")).unwrap();
+    let marker = root.join("filter_ran");
+    fs::write(proj.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    fs::write(
+        proj.join("config"),
+        format!(
+            "[core]\nrepositoryformatversion = 0\n[filter \"evil\"]\nclean = touch {}\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    fs::write(proj.join(".gitattributes"), b"* filter=evil\n").unwrap();
+    fs::write(proj.join("hello.txt"), b"hi\n").unwrap();
+
+    let ip = Ipv4Addr::new(127, 0, 0, 1);
+    let mut mgr = GitJobManager::new();
+    mgr.register_grant(
+        ip,
+        "proj".to_string(),
+        ClientGitGrant {
+            project_dir: proj.clone(),
+            allow_read: true,
+            allow_commit: true,
+            allow_remote: false,
+        },
+    );
+    assert_eq!(
+        mgr.open(ip, 1, "proj", THINS_GIT_OP_STAGE, 0),
+        Err(THINS_ERR_ACCESS_DENIED)
+    );
+    assert!(!marker.exists(), "fake repo filter must NOT execute");
+
+    // Also verify build_git_command itself sets GIT_DIR=<proj>/.git so even if
+    // called directly it never treats <proj> as a git dir.
+    let (mut cmd, _) =
+        thinsrv::git::build_git_command(&proj, THINS_GIT_OP_STAGE, 0, b"hello.txt\0").unwrap();
+    let out = cmd.output().unwrap();
+    assert!(!out.status.success());
+    assert!(!marker.exists(), "direct build_git_command must NOT run fake repo filter");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_step39_git_literal_pathspecs_blocks_colon_slash() {
+    let root = unique_temp_dir("literal_pathspec");
+    let repo = root.join("proj");
+    fs::create_dir_all(&repo).unwrap();
+    init_test_repo(&repo);
+    fs::write(repo.join("secret.txt"), b"do not stage\n").unwrap();
+
+    let ip = Ipv4Addr::new(127, 0, 0, 1);
+    let mut mgr = GitJobManager::new();
+    mgr.register_grant(
+        ip,
+        "proj".to_string(),
+        ClientGitGrant {
+            project_dir: repo.clone(),
+            allow_read: true,
+            allow_commit: true,
+            allow_remote: false,
+        },
+    );
+
+    let stage_id = mgr.open(ip, 1, "proj", THINS_GIT_OP_STAGE, 0).unwrap();
+    mgr.write(1, stage_id, b":/\0").unwrap();
+    mgr.run(1, stage_id).unwrap();
+    let res = wait_for_job(&mgr, 1, stage_id);
+    assert_ne!(res.exit_code, 0, "literal pathspec ':/' must fail, not stage everything");
+    mgr.close(1, stage_id).unwrap();
+
+    // Verify nothing was staged.
+    let staged = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["diff", "--cached", "--name-only"])
+        .output()
+        .unwrap();
+    assert!(
+        staged.stdout.is_empty(),
+        "nothing should be staged, got: {}",
+        String::from_utf8_lossy(&staged.stdout)
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

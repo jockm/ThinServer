@@ -73,6 +73,11 @@ impl ClientGitGrant {
     }
 }
 
+/// Returns true if `repo` contains a `.git` directory or file.
+pub fn has_git_dir(repo: &Path) -> bool {
+    repo.join(".git").exists()
+}
+
 /// Validates that `project` stays strictly inside canonicalized `root_dir` and
 /// does not traverse `.git` or parent directories.
 pub fn validate_project_path(root_dir: &Path, project: &str) -> Result<PathBuf, u16> {
@@ -155,6 +160,33 @@ fn empty_hooks_path() -> &'static str {
     }
 }
 
+/// Terminates `child` and any descendant processes it spawned.
+fn kill_process_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        let pid = child.id() as i32;
+        if pid > 0 {
+            // Child was spawned with process_group(0), so -pid targets its group.
+            unsafe {
+                let _ = kill(-pid, SIGKILL);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+}
+
 /// Builds a hardened `git` command for a fixed `THINS_GIT_OP_*` operation.
 /// Never invokes a shell; disables hooks, fsmonitor, ext-diff, textconv,
 /// submodule recursion, and interactive prompts.
@@ -178,11 +210,20 @@ pub fn build_git_command(
         .arg("diff.external=")
         .arg("-c")
         .arg("pager.diff=false")
+        .env("GIT_DIR", repo.join(".git"))
+        .env("GIT_WORK_TREE", repo)
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
         .env("GIT_ASKPASS", "true")
-        .env("GIT_CEILING_DIRECTORIES", repo);
+        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let mut stdin_data: Option<Vec<u8>> = None;
 
@@ -201,16 +242,77 @@ pub fn build_git_command(
             }
         }
         THINS_GIT_OP_LOG => {
-            cmd.args(["log", "--no-color", "-n", "100", "--oneline"]);
+            // Optional input: NUL- or newline-separated [count, rev].
+            let sep = if input.contains(&0) { b'\0' } else { b'\n' };
+            let mut parts = input
+                .split(|&b| b == sep)
+                .filter(|s| !s.is_empty());
+            let count = parts
+                .next()
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(100)
+                .clamp(1, 10_000);
+            cmd.args([
+                "log",
+                "--no-color",
+                "-z",
+                "-n",
+                &count.to_string(),
+                "--format=%H%x00%an%x00%at%x00%s",
+            ]);
+            if let Some(rev_bytes) = parts.next() {
+                let rev = std::str::from_utf8(rev_bytes)
+                    .map_err(|_| THINS_ERR_BAD_PACKET)?
+                    .trim();
+                if !rev.is_empty() {
+                    validate_branch_name(rev)?;
+                    cmd.arg(rev);
+                }
+            }
         }
         THINS_GIT_OP_SHOW => {
             cmd.args(["show", "--no-ext-diff", "--no-textconv", "--no-color"]);
-            let rev = std::str::from_utf8(input)
-                .map_err(|_| THINS_ERR_BAD_PACKET)?
-                .trim();
-            if !rev.is_empty() {
+            if input.contains(&0) {
+                let mut parts = input.split(|&b| b == 0).filter(|s| !s.is_empty());
+                let rev = parts
+                    .next()
+                    .ok_or(THINS_ERR_BAD_PACKET)
+                    .and_then(|b| std::str::from_utf8(b).map_err(|_| THINS_ERR_BAD_PACKET))?
+                    .trim();
                 validate_branch_name(rev)?;
-                cmd.arg(rev);
+                if let Some(path_bytes) = parts.next() {
+                    let path = std::str::from_utf8(path_bytes)
+                        .map_err(|_| THINS_ERR_BAD_PACKET)?
+                        .trim();
+                    if path.is_empty()
+                        || path.contains('\0')
+                        || Path::new(path).is_absolute()
+                        || path_contains_git(Path::new(path))
+                    {
+                        return Err(THINS_ERR_ACCESS_DENIED);
+                    }
+                    cmd.arg(format!("{rev}:{path}"));
+                } else {
+                    cmd.arg(rev);
+                }
+            } else {
+                let spec = std::str::from_utf8(input)
+                    .map_err(|_| THINS_ERR_BAD_PACKET)?
+                    .trim();
+                if let Some((rev, path)) = spec.split_once(':') {
+                    validate_branch_name(rev)?;
+                    if path.is_empty()
+                        || Path::new(path).is_absolute()
+                        || path_contains_git(Path::new(path))
+                    {
+                        return Err(THINS_ERR_ACCESS_DENIED);
+                    }
+                    cmd.arg(format!("{rev}:{path}"));
+                } else if !spec.is_empty() {
+                    validate_branch_name(spec)?;
+                    cmd.arg(spec);
+                }
             }
         }
         THINS_GIT_OP_BRANCHES => {
@@ -279,6 +381,7 @@ pub fn build_git_command(
 #[derive(Debug)]
 struct JobShared {
     output: Vec<u8>,
+    stderr: Vec<u8>,
     state: u16,
     exit_code: i32,
 }
@@ -330,8 +433,21 @@ impl GitJobManager {
                 .unwrap_or(&cfg.default_root_dir);
             for g in &client.git {
                 let Ok(project_dir) = validate_project_path(root, &g.project) else {
+                    eprintln!(
+                        "thinsrv: ignoring git grant for {} project {:?}: invalid path",
+                        client.ip, g.project
+                    );
                     continue;
                 };
+                if !has_git_dir(&project_dir) {
+                    eprintln!(
+                        "thinsrv: ignoring git grant for {} project {:?}: missing .git at {}",
+                        client.ip,
+                        g.project,
+                        project_dir.display()
+                    );
+                    continue;
+                }
                 let mut allow_read = false;
                 let mut allow_commit = false;
                 let mut allow_remote = false;
@@ -419,6 +535,15 @@ impl GitJobManager {
             return Err(THINS_ERR_ACCESS_DENIED);
         }
         let repo = grant.project_dir.clone();
+        if !has_git_dir(&repo) {
+            eprintln!(
+                "thinsrv: refusing GIT_OPEN for {} project {:?}: missing .git at {}",
+                ip,
+                project,
+                repo.display()
+            );
+            return Err(THINS_ERR_ACCESS_DENIED);
+        }
         if self.open_count_for_session(session_id) >= THINS_GIT_MAX_JOBS_PER_SESSION {
             return Err(THINS_ERR_QUOTA_EXCEEDED);
         }
@@ -435,6 +560,7 @@ impl GitJobManager {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 shared: Arc::new(Mutex::new(JobShared {
                     output: Vec::new(),
+                    stderr: Vec::new(),
                     state: THINS_GIT_STATE_RUNNING,
                     exit_code: 0,
                 })),
@@ -445,6 +571,24 @@ impl GitJobManager {
 
     /// Appends input data (paths, branch name, or commit message) before `run`.
     pub fn write(&mut self, session_id: u16, job_id: u16, data: &[u8]) -> Result<(), u16> {
+        let cur_len = self
+            .jobs
+            .get(&job_id)
+            .filter(|j| j.session_id == session_id)
+            .ok_or(THINS_ERR_BAD_HANDLE)?
+            .input
+            .len() as u32;
+        self.write_at(session_id, job_id, cur_len, data)
+    }
+
+    /// Writes input data at an explicit byte `offset` before `run` (idempotent for out-of-order chunks).
+    pub fn write_at(
+        &mut self,
+        session_id: u16,
+        job_id: u16,
+        offset: u32,
+        data: &[u8],
+    ) -> Result<(), u16> {
         let job = self
             .jobs
             .get_mut(&job_id)
@@ -453,14 +597,20 @@ impl GitJobManager {
         if job.started {
             return Err(THINS_ERR_CONFLICT);
         }
-        if job.input.len().saturating_add(data.len()) > THINS_GIT_MAX_OUTPUT_BYTES {
+        let off = offset as usize;
+        let end = off.checked_add(data.len()).ok_or(THINS_ERR_BAD_PACKET)?;
+        if end > THINS_GIT_MAX_OUTPUT_BYTES {
             return Err(THINS_ERR_QUOTA_EXCEEDED);
         }
-        job.input.extend_from_slice(data);
+        if job.input.len() < end {
+            job.input.resize(end, 0);
+        }
+        job.input[off..end].copy_from_slice(data);
         Ok(())
     }
 
     /// Starts executing the job on a background thread serialized per project.
+    /// Repeated calls for an already-started job are a safe no-op (ACK).
     pub fn run(&mut self, session_id: u16, job_id: u16) -> Result<(), u16> {
         let (repo, op, flags, input, cancelled, shared) = {
             let job = self
@@ -469,7 +619,7 @@ impl GitJobManager {
                 .filter(|j| j.session_id == session_id)
                 .ok_or(THINS_ERR_BAD_HANDLE)?;
             if job.started {
-                return Err(THINS_ERR_CONFLICT);
+                return Ok(());
             }
             job.started = true;
             (
@@ -550,14 +700,14 @@ impl GitJobManager {
                                 Ok(n) => {
                                     let mut st =
                                         shared_err.lock().unwrap_or_else(|p| p.into_inner());
-                                    if st.output.len() + n > THINS_GIT_MAX_OUTPUT_BYTES {
+                                    if st.stderr.len() + n > THINS_GIT_MAX_OUTPUT_BYTES {
                                         let keep =
-                                            THINS_GIT_MAX_OUTPUT_BYTES.saturating_sub(st.output.len());
-                                        st.output.extend_from_slice(&buf[..keep]);
+                                            THINS_GIT_MAX_OUTPUT_BYTES.saturating_sub(st.stderr.len());
+                                        st.stderr.extend_from_slice(&buf[..keep]);
                                         st.state = THINS_GIT_STATE_LIMIT;
                                         break;
                                     }
-                                    st.output.extend_from_slice(&buf[..n]);
+                                    st.stderr.extend_from_slice(&buf[..n]);
                                 }
                             }
                         }
@@ -566,9 +716,16 @@ impl GitJobManager {
 
                 let started = Instant::now();
                 let timeout = Duration::from_millis(THINS_GIT_TIMEOUT_MS);
+                let mut timed_out = false;
                 let exit_code = loop {
-                    if cancelled.load(Ordering::Relaxed) || started.elapsed() >= timeout {
-                        let _ = child.kill();
+                    if cancelled.load(Ordering::Relaxed) {
+                        kill_process_tree(&mut child);
+                        let _ = child.wait();
+                        break -1;
+                    }
+                    if started.elapsed() >= timeout {
+                        timed_out = true;
+                        kill_process_tree(&mut child);
                         let _ = child.wait();
                         break -1;
                     }
@@ -587,7 +744,17 @@ impl GitJobManager {
                 }
 
                 let mut st = shared.lock().unwrap_or_else(|p| p.into_inner());
-                if st.state == THINS_GIT_STATE_RUNNING {
+                if exit_code != 0 && !st.stderr.is_empty() {
+                    let err_bytes = std::mem::take(&mut st.stderr);
+                    if st.output.len() + err_bytes.len() <= THINS_GIT_MAX_OUTPUT_BYTES {
+                        st.output.extend_from_slice(&err_bytes);
+                    }
+                } else {
+                    st.stderr.clear();
+                }
+                if timed_out {
+                    st.state = THINS_GIT_STATE_LIMIT;
+                } else if st.state == THINS_GIT_STATE_RUNNING {
                     st.state = THINS_GIT_STATE_ENDED;
                 }
                 st.exit_code = exit_code;

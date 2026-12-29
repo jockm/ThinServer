@@ -1104,9 +1104,10 @@ impl<'a> PacketRouter<'a> {
                 let mut c = Cursor::new(payload);
                 let job_id = c.read_u16()?;
                 let len = c.read_u16()? as usize;
+                let offset = c.read_u32_words()?;
                 let data = c.read_padded_bytes(len)?;
                 let git = self.git.as_deref_mut().ok_or(THINS_ERR_ACCESS_DENIED)?;
-                git.write(hdr.session_id, job_id, data)?;
+                git.write_at(hdr.session_id, job_id, offset, data)?;
                 Ok(Some(OutboundPacket {
                     dest: src,
                     header: Self::make_reply_header(hdr, THINS_MSG_ACK, THINS_OK, 0),

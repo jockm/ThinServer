@@ -48,6 +48,7 @@ pub struct SessionState {
     pub code_buffers: CodeBufferStore,
     pub dock_layout: Option<DockLayout>,
     pub initial_dock_layout: Option<DockLayout>,
+    pub dock_revision: u64,
     pub lists: ListStore,
     pub menus: MenuStore,
     pub shortcuts: Vec<KeyShortcut>,
@@ -96,6 +97,7 @@ impl SessionState {
             code_buffers: CodeBufferStore::new(),
             dock_layout: None,
             initial_dock_layout: None,
+            dock_revision: 0,
             lists: ListStore::new(),
             menus: MenuStore::default(),
             shortcuts: Vec::new(),
@@ -321,11 +323,13 @@ impl SessionState {
             self.initial_dock_layout = Some(layout.clone());
         }
         self.dock_layout = Some(layout);
+        self.dock_revision = self.dock_revision.wrapping_add(1);
     }
 
     pub fn reset_dock_layout(&mut self) -> bool {
         if let Some(init) = self.initial_dock_layout.clone() {
             self.dock_layout = Some(init);
+            self.dock_revision = self.dock_revision.wrapping_add(1);
             true
         } else {
             false

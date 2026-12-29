@@ -4,8 +4,9 @@ This roadmap consolidates two proposals from the Particle project:
 
 - `ThinServerWindowLayout.md` (proposed 2026-12-26) — Steps **11–19** (ParticleMan windowed UI programs)
 - `ThinServerForParticleBuilder.md` (proposed 2026-12-28) — Steps **20–29** (ParticleBuilder IDE on macOS, Linux, Windows, and ParticleMan)
+- `ThinServerFixesForParticleBuilder.md` (proposed 2026-12-28, against commit `7455e3d`) — Steps **35–47** (review findings & fixes required before ParticleBuilder can build on ThinServer 0.2.0)
 
-**Target:** ThinServer (`https://github.com/jockm/ThinServer`), protocol version 1 (baseline commit `dc41184`).  
+**Target:** ThinServer (`https://github.com/jockm/ThinServer`), protocol version 1 (baseline commit `dc41184`, v0.2.0 at `7455e3d`).  
 **Reference:** `docs/ARCHITECTURE_AND_PROTOCOL.md`
 
 > **Fixed vs. flexible:** Rules under "Must" in the source proposals are contracts ParticleBuilder relies on. Message layouts are suggestions and may be adjusted during implementation.
@@ -42,6 +43,21 @@ Recommended implementation order from the proposals: **28** (small, urgent stand
 | 32 | TS-6 | Wire `draw_list` `ITEM_EVT` (kinds 2–5) and arrow-key expand/collapse/nav | Live Wiring | 10 | Done |
 | 33 | TS-6 | Recursive `egui_dock` split tree build and outbound `LAYOUT_EVT` (`0x33`) | Live Wiring | 9 | Done |
 | 34 | TS-6 | Interactive `draw_code` editing, `CODE_EVT` (`0x31`), `CODE_STATE` (`0x32`), margin click | Live Wiring | 8 | Done |
+| 35 | TS-7 | Retransmit unacked code edits from `unacked_edits` until `CODE_ACK` | Fixes (Loses work) | 8 | Done |
+| 36 | TS-7 | Fix `egui_dock` crash on nested splits and empty stacks | Fixes (Crash) | 9 | Done |
+| 37 | TS-7 | Handle resent `CODE_LOAD` chunks, bad UTF-8, and huge `CODE_STYLE` `first_line` | Fixes (Crash) | 8 | Done |
+| 38 | TS-7 | Unify typing-hold clock, queue keys during hold, drop stale held client edits | Fixes (Loses work) | 8 | Done |
+| 39 | TS-7 | Lock git to `<project>/.git` (`GIT_DIR`/`GIT_WORK_TREE`), literal pathspecs, kill children | Fixes (Security) | 11 | Done |
+| 40 | TS-7 | Full code editor interaction: cursor, selection, movement, mouse, clipboard, scroll | Fixes (Not usable) | 8 | Done |
+| 41 | TS-7 | Focus-gated keyboard input and shortcuts per editor/list/session | Fixes (Not usable) | 8, 10 | Done |
+| 42 | TS-7 | Keep dock layout in sync (new/closed files, shares, flags, shown tab, reset, `LAYOUT_EVT`) | Fixes (Not usable) | 9 | Done |
+| 43 | TS-7 | Tab move/split context menus and element right-click menus (`MENU_SET` / `ITEM_EVT`) | Fixes (Missing) | 9, 10 | Done |
+| 44 | TS-7 | 0-based line indices in messages, moving styles/marks, disabled BP, `CODE_STATE` throttling | Fixes (Smaller) | 8 | Done |
+| 45 | TS-7 | Align git ops (`LOG`, `SHOW`, stderr, `GIT_WRITE` offset, idempotent `GIT_RUN`, limit state) | Fixes (Smaller) | 11 | Done |
+| 46 | TS-7 | Complete protocol payload specs in `ARCHITECTURE_AND_PROTOCOL.md` & `thinsrv.example.toml` | Fixes (Document) | — | Done |
+| 47 | TS-7 | Render rows, columns, and nested `GROUP` boxes properly in the window backend | Fixes (Missing) | 7 | Done |
+
+**TS-7 recommended order:** move window drawing code out of `src/main.rs` into the library first (for headless `egui::Context::run` tests), then **39** (if git is enabled for anyone), **36** and **37**, **35**, **38**, **41**, **40**, **42**, **43**, **47**, then **44**, **45**, and **46**.
 
 ---
 
@@ -231,6 +247,28 @@ Runs git on ThinServer's host using the user's settings/keys without exposing th
   - `remote`: `11` `PULL` (fast-forward/no-merge only), `12` `PUSH` (never force).
 - **Messages (`0x90`–`0x96`):** `GIT_OPEN` (`0x90`), `GIT_OPEN_RESP` (`0x91`), `GIT_WRITE` (`0x92`), `GIT_RUN` (`0x93`), `GIT_READ` (`0x94`, non-blocking, offset-idempotent), `GIT_READ_RESP` (`0x95`, states 1 running / 2 ended / 3 limit, `THINS_FLAG_EOF`), `GIT_CLOSE` (`0x96`, cancels). Up to 4 concurrent jobs per session.
 
+### Phase TS-7: ParticleBuilder Fixes (`ThinServerFixesForParticleBuilder.md`, commit `7455e3d`)
+
+Most gaps are in the window code (`src/main.rs`), which the existing 55 library tests do not exercise. **Prerequisite:** move the window drawing code out of `src/main.rs` into the library crate so `tests/` can drive it headlessly with `egui::Context::run` and `RawInput`.
+
+**Verified right in `7455e3d`:** 55/55 tests pass on Linux; `.git` is blocked in all file ops and 9P2000 (step 28 complete); errors replace ACKs instead of following them; limits, cap bits, and opcodes match; out-of-order load, CRC, and stale `base` refusal work; first-child splits and 2-place layouts build correctly (apart from flags/shown tab).
+
+- **Step 35 — Reliable `CODE_EVT` retransmission (Loses work):** Send from `unacked_edits` (via `edits_in_flight()`, max 4) in `ServerCore::tick`, retrying every `150 ms` with no retry limit until `CODE_ACK` covers them (or session/element goes). Send newly typed edits immediately and remove `pending_code_events`.
+- **Step 36 — Dock crashes on nested splits & empty stacks (Crash):** Split using the first tab found inside a child subtree instead of an empty tab list (`egui_dock` 0.14 `assert_ne!`). Omit empty stacks without `KEEP_EMPTY`; give empty `KEEP_EMPTY` stacks a ThinServer-only placeholder tab id never sent to the client.
+- **Step 37 — Resent `CODE_LOAD` chunks & `CODE_STYLE` bounds (Crash):** Answer chunks for an already-loaded generation with success and no-op. Reset `load_total = None` on invalid UTF-8 so loading can be retried. Ignore `CODE_STYLE` lines past the end of the text (prevent huge allocations on large `first_line`). Consider catching panics in the network thread loop so one bad message cannot stop serving all boards.
+- **Step 38 — Client edit groups & held edits (Loses work):** Use the server's monotonic clock (not Unix epoch) for typing hold and `CODE_STATE`. Queue user keystrokes while typing is held and apply them when the group ends. Drop all held `pending_client_edits` on `CONFLICT` or user edit, and prevent a failing held edit from overwriting the reply of the edit that was applied.
+- **Step 39 — Lock git to `<project>/.git` (Security):** Set `GIT_DIR=<project>/.git` and `GIT_WORK_TREE=<project>` (do not rely on `GIT_CEILING_DIRECTORIES`). Refuse projects without `.git` in both `from_config` and `open` and log it. Also set `GIT_LITERAL_PATHSPECS=1`, `GIT_SSH_COMMAND="ssh -o BatchMode=yes"`, and kill child processes started by git when stopping a job.
+- **Step 40 — Complete code editor interaction (Not usable):** Draw blinking cursor and selection; support arrows, Home/End, Page Up/Down, word nav, doc start/end (with Shift selection); mouse click, drag-select, double-click word; Delete/Backspace (including selection) and typing replacing selection; cut/copy/paste/select-all (paste as one group); scroll to cursor on `CODE_VIEW` and movement; honor `focus_requested`; preserve cursor across client/above-cursor edits; ignore `Event::Text` with Ctrl/Cmd. Use `egui`'s `Galley` for per-row layout/hit-testing.
+- **Step 41 — Focus-gated input & shortcuts (Not usable):** Give each editor and list an egui id with `Sense::click_and_drag`, request focus on click, and only handle keys when `has_focus` (with `EventFilter` keeping Tab/arrows/Escape in the editor). Route shortcuts only to the session that has keyboard focus.
+- **Step 42 — Keep dock layout in sync (Not usable):** Reconcile session tabs vs. dock each frame (add new tabs to main place, remove closed tabs). Rebuild dock on Reset Layout and on every `LAYOUT_SET` (even same `layout_no`). Compute binary split ratios as share of remaining space (e.g. `200/1000`, then `600/800`). Set `shown_tab` active after building. Preserve stack flags beside the dock. Send `LAYOUT_EVT` only on user change, at drag end (not every frame).
+- **Step 43 — Context menus on tabs & elements (Missing):** Add built-in tab menu items: Move to (left/right/bottom edge, each other stack by shown tab), Split (left/right/up/down), Close, Close Others, Reset Layout (rebuilding dock after `drop_tab`/`move_tab`). Show element `MENU_SET` menus on right-click: list row selects row then opens `menu_no`; editor opens menu 1 in text and menu 2 in margin while keeping selection; emit `ITEM_EVT` kind 1.
+- **Step 44 — Line indexing, styles, marks & `CODE_STATE` (Smaller):** Use **0-based line indices** everywhere in messages (`CODE_STYLE`, `top_line`, `CODE_MARK`, margin click `ITEM_EVT` kind 6); only the displayed margin number starts at 1. Move stale `CODE_STYLE` colors with lines; keep/shift colors while typing in a line instead of flashing. Draw disabled breakpoints (kind 2). Send `CODE_STATE` only when cursor/selection/view changes, with populated `line_count`.
+- **Step 45 — Git operation alignment (Smaller):** Support count/offset and NUL-separated `hash\0author\0time\0subject` for `LOG`; make `SHOW` take commit+path and return file contents; keep stderr out of stdout unless `exit != 0`; add `offset` to `GIT_WRITE`; make repeated `GIT_RUN` idempotent (ACK only); report timeout/limit stops as state `3`.
+- **Step 46 — Protocol document & example config (Document):** Add full field-by-field payloads in `docs/ARCHITECTURE_AND_PROTOCOL.md` for `KEYS_SET`, `CODE_*`, `LAYOUT_SET`/`LAYOUT_EVT`, `MENU_SET`, `LIST_ROWS`/`LIST_REMOVE`, `ITEM_EVT`, and `GIT_*`, plus rules for `edit_no`/`base`/`CONFLICT`/groups/`CODE_ACK`, 0-based lines, `THINS_SESS_FLAG_FILL` gating for layouts, and `GIT_READ_RESP` (`u32` `exit`, `offset`). Update `thinsrv.example.toml` (`max_tabs_per_session = 64` and `[[clients.git]]` example — done in docs update).
+- **Step 47 — Window rows, columns & groups (Missing):** Keep a stack of child `Ui`s in `EguiBackendAdapter` (or closure-based `UiBackend` API) so `begin_layout_row`/`end_layout_row` lay out `AUTO`/`NEW_ROW`/`COLS` horizontally and `draw_group_begin`/`draw_group_end` actually enclose their child elements inside the box (including nested groups).
+
+**Phase 1 Exit Criteria (for ParticleBuilder):** With a test client layout (files, editor over output list, second editor), open `kernel.act` (232 KB) over a lossy relay; run scripted typing, pasting, selection, cutting, and client edits for an hour; open/close 20 files, move views by menu and drag, and restart from saved layout. Verify equal CRCs, matching layout, and zero crashes.
+
 ---
 
 ## 4. Verification / Test Matrix
@@ -250,6 +288,17 @@ Runs git on ThinServer's host using the user's settings/keys without exposing th
 | 26 | Shortcut fires from editor, list, and input without inserting text |
 | 28 | Every file op on `.git`, `.GIT`, `a/.git/config`, and rename-to-`.git` returns `ACCESS_DENIED` |
 | 29 | Client without git config or outside root → `ACCESS_DENIED`; repo hook does not execute; `--force` file can be staged; hanging push does not block other clients |
+| 35 | Type 10 letters with client silent for 10 s, then answer: all 10 arrive in order; 232 KB file over lossy/reordering/duplicating relay ends with matching CRCs |
+| 36 | Nested splits (first/middle/last, 3 deep), ParticleBuilder layout, and empty main place (first/last) build and draw without crashing |
+| 37 | Resent `CODE_LOAD` chunk after load (new `seq`) ACKs safely; invalid UTF-8 errors and allows retry; `CODE_STYLE` `first_line = 4_000_000_000` allocates no memory |
+| 38 | Typing during a client edit group applies after the group finishes; stale held edit 2 is dropped after edit 1 `CONFLICT`; typing resumes after 2 s timeout |
+| 39 | Project without `.git` inside an outer repo is refused; fake `HEAD`/`config`/`objects`/`refs` is refused without running filter; `:/` stages nothing |
+| 40 | Each key/mouse/clipboard/scroll/focus action on short, long, empty, and multi-byte lines matches expected text and cursor |
+| 41 | With 1 list + 2 editors, typing goes only to focused widget; Enter in editor emits no `ITEM_EVT`; arrows move only focused list; input steals no keys |
+| 42 | Unchanged layout produces 0 `LAYOUT_EVT` in 10 frames; new tab lands in main place; closed tab removed; drag + Reset restores initial layout with 1 `LAYOUT_EVT`; shares/flags/shown tab match |
+| 43 | Move/split tab menu entries match `drop_tab` + 1 `LAYOUT_EVT`; right-click list row + choose menu emits 1 `ITEM_EVT` with row and entry |
+| 44 | Stale `CODE_STYLE` follows moved lines; untouched editor sends 0 `CODE_STATE` in 100 frames; mark on line 5 draws at margin `6` and click returns `5` |
+| 47 | `NEW_ROW, AUTO, AUTO` share `y` with growing `x`; `COLS=2` yields 2 `x` and 2 `y` values for 4 labels; group & nested-group children sit inside frame |
 
 ---
 

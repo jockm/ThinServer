@@ -14,7 +14,7 @@ A lightweight, policy-enforced **UDP File and Display-List UI Server** written i
 ## Repository Layout
 
 - `docs/ARCHITECTURE_AND_PROTOCOL.md` — Full design intent, policy model, wire protocol tables, and repository architecture.
-- `docs/ROADMAP.md` & `docs/ACTIVE.md` — Completed roadmap (Steps 11–29) and current status.
+- `docs/ROADMAP.md` & `docs/ACTIVE.md` — Completed roadmap (Steps 11–47, including Phase TS-7 fixes) and current status.
 - `src/proto/` — Protocol constants (`constants.rs`) and safe 16-bit-aligned binary codec (`codec.rs`).
 - `src/policy/` — IPv4 allowlist, session leases/takeover rules, and resource quotas (`guard.rs`).
 - `src/state/` — Retained `Session -> Window -> Tab -> Element` state store (`session.rs`).

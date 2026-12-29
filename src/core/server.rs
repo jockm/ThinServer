@@ -135,12 +135,46 @@ impl ServerCore {
     }
 
     /// Runs the timers: drains completed async `NET_OPEN` connects, expires
-    /// idle sessions, and retransmits unacknowledged packets.
+    /// idle sessions, retransmits unacknowledged packets, and retries in-flight
+    /// code editor edits until acknowledged by `CODE_ACK`.
     pub fn tick(&mut self) {
         let now_ms = self.now_ms();
         self.drain_net_opens(now_ms);
         self.router().prune_expired_sessions(now_ms);
+        self.tick_code_edits(now_ms);
         self.udp.tick_retries(now_ms);
+    }
+
+    /// Sends up to `THINS_CODE_MAX_IN_FLIGHT` unacknowledged code edits per buffer
+    /// that have never been sent or were last sent `>= 150 ms` ago.
+    pub fn tick_code_edits(&mut self, now_ms: u64) {
+        let mut to_send: Vec<(Ipv4Addr, u16, u16, u16, Vec<u8>)> = Vec::new();
+        for (&sid, sess) in self.sessions.sessions.iter_mut() {
+            let ip = sess.owner_ip;
+            let port = sess.reply_port;
+            for buf in sess.code_buffers.values_mut() {
+                for ce in buf.take_due_edits(now_ms, 150) {
+                    if let Ok(payload) = crate::ui::code_editor::encode_code_edit(&ce) {
+                        let flags = if ce.more { THINS_FLAG_MORE } else { 0 };
+                        to_send.push((ip, port, sid, flags, payload));
+                    }
+                }
+            }
+        }
+        for (ip, port, sid, flags, payload) in to_send {
+            let seq = self.udp.alloc_seq(sid);
+            let hdr = Header {
+                version: THINS_PROTO_VER,
+                msg_type: THINS_MSG_CODE_EVT,
+                flags,
+                session_id: sid,
+                seq,
+                payload_len: payload.len() as u16,
+                status: THINS_OK,
+            };
+            let dest = SocketAddrV4::new(ip, port);
+            let _ = self.udp.send_datagram(dest, &hdr, &payload, now_ms);
+        }
     }
 
     fn send_and_remember(
@@ -379,12 +413,15 @@ pub fn spawn_network_thread(
                     }
                 };
                 let got_any = first.is_some();
-                {
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut guard = lock_core(&core);
                     if let Some(dgram) = first {
                         guard.handle_inbound(&dgram);
                     }
                     guard.tick();
+                }));
+                if res.is_err() {
+                    eprintln!("thinsrv-net: caught panic while handling datagram; continuing");
                 }
                 if got_any {
                     on_change();
