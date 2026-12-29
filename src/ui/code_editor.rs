@@ -453,6 +453,8 @@ pub struct CodeBuffer {
     pub scroll_to_cursor: bool,
     /// Where in the text the context menu was opened.
     pub menu_at: u32,
+    /// The mouse button went down on the text, and is still down.
+    pub text_drag: bool,
     pub pending_code_events: Vec<CodeEditMsg>,
     pub pending_margin_clicks: Vec<u32>,
     last_state_sent_ms: Option<u64>,
@@ -489,6 +491,7 @@ impl CodeBuffer {
             focus_requested: false,
             scroll_to_cursor: false,
             menu_at: 0,
+            text_drag: false,
             pending_code_events: Vec::new(),
             pending_margin_clicks: Vec::new(),
             last_state_sent_ms: None,

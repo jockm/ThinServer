@@ -1,16 +1,16 @@
 # Active Work
 
-**Active Roadmap:** `docs/ROADMAP.md` (ThinServer Window Layout & ParticleBuilder IDE — Steps 11–55)
-**Current Phase:** Complete — All Roadmap Steps (11–55) Done (`thinsrv` v0.2.0, `83/83` tests passing)
-**Source Proposals:** Particle `Documentation/Proposals/InProgress/{ThinServerWindowLayout.md,ThinServerForParticleBuilder.md,ThinServerFixesForParticleBuilder.md,ThinServerWindowForParticleBuilder.md,ThinServerSessionsForParticleBuilder.md}`
+**Active Roadmap:** `docs/ROADMAP.md` (ThinServer Window Layout & ParticleBuilder IDE — Steps 11–57)
+**Current Phase:** Complete — All Roadmap Steps (11–57) Done (`thinsrv` v0.2.0, `87/87` tests passing)
+**Source Proposals:** Particle `Documentation/Proposals/InProgress/{ThinServerWindowLayout.md,ThinServerForParticleBuilder.md,ThinServerFixesForParticleBuilder.md,ThinServerWindowForParticleBuilder.md,ThinServerSessionsForParticleBuilder.md,ThinServerSelectingForParticleBuilder.md}`
 
 ## Active Step
-- **All phases TS-0 through TS-9 (Steps 11–55) complete and verified (`83/83` tests passing, 0 warnings):**
-  - **TS-9 (Steps 54–55, from `ThinServerSessionsForParticleBuilder.md` & `particlebuilder_sessions.patch`):**
-    - **54** — Wrapped `render_session_in_ui` in `ui.push_id(("session", sid), ...)` and gave each `egui_dock::DockArea` its own `("session_dock", sid)` ID so two sessions with identical tab/element numbers never share keyboard focus. Added `SessionSwitch` to draw one fill session at a time with a top switcher row when multiple fill sessions are open (newly opened fill session is shown automatically).
-    - **55** — `SessionSwitch` tracks `ctx.memory(|m| m.focused())` before/after each session renders and routes shortcuts to the session where the person last clicked/typed (falling back to the shown fill session, then the first open session).
-    - Added 4 multi-session regression tests in `tests/particlebuilder_sessions.rs` (`4/4` passing).
-  - **Remaining manual check:** Visual check on macOS/Windows real window.
+- **All phases TS-0 through TS-10 (Steps 11–57) complete and verified (`87/87` tests passing, 0 warnings):**
+  - **TS-10 (Steps 56–57, from `ThinServerSelectingForParticleBuilder.md` & `particlebuilder_selecting.patch`):**
+    - **56** — Added `CodeBuffer::text_drag` so mouse drag selection spans across lines (up/down) starting from `press_origin()`, auto-scrolling when the pointer moves above or below the editor clip rect.
+    - **57** — Guarded background `request_focus` with `!has_focus` in both `draw_code` and `draw_list` so Enter/Space (which egui reports as clicks on focused widgets) do not drop the arrow-key focus filter on the next frame.
+    - Added 3 window tests in `tests/particlebuilder_window.rs` (`13/13` passing) and the 5-minute / 1-hour typing soak test in `tests/particlebuilder_typing.rs` (`1/1` passing, `PB_MINUTES=60` for full hour).
+  - **Remaining manual check:** Run Particle's `window_test.py` on macOS (and Windows).
 - **Previously completed (TS-0 through TS-6, Steps 11–34, 55/55 tests passing at `7455e3d`):**
   - **TS-0:** Steps 28, 11–14
   - **TS-1:** Steps 15–19 (`THINS_CAP_UI_LAYOUT` bit 7)

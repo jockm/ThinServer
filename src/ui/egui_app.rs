@@ -944,7 +944,9 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
 
         let bg = egui::Rect::from_min_size(ui.available_rect_before_wrap().min, egui::vec2(ui.available_width(), avail_h));
         let bg_resp = ui.interact(bg, editor_id, egui::Sense::click_and_drag());
-        if bg_resp.clicked() || bg_resp.drag_started() {
+        // Enter and Space count as a click too. Asking again would drop the filter above,
+        // and an arrow key in the next frame would take the keyboard away.
+        if !has_focus && (bg_resp.clicked() || bg_resp.drag_started()) {
             ui.memory_mut(|m| m.request_focus(editor_id));
         }
         // Flush any queued user edits once a grouped client edit hold expires.
@@ -1195,6 +1197,23 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
             let changed = buf.marks.get(&6).cloned();
             let font = egui::FontId::monospace(13.0);
 
+            if !ui.input(|i| i.pointer.primary_down()) {
+                buf.text_drag = false;
+            }
+            let drag_at = ui.input(|i| i.pointer.interact_pos()).filter(|_| buf.text_drag).map(|p| {
+                // Above or below the editor: scroll, and select up to the edge.
+                let clip = ui.clip_rect();
+                let rh = row_height + ui.spacing().item_spacing.y;
+                if p.y < clip.top() {
+                    ui.scroll_with_delta(egui::vec2(0.0, rh));
+                    ui.ctx().request_repaint();
+                } else if p.y > clip.bottom() {
+                    ui.scroll_with_delta(egui::vec2(0.0, -rh));
+                    ui.ctx().request_repaint();
+                }
+                egui::pos2(p.x, p.y.clamp(clip.top() + 1.0, clip.bottom() - 1.0))
+            });
+
             for (offset, (line_byte_start, line_text)) in lines.iter().enumerate() {
                 let line_idx = first + offset;
                 let line_idx_u32 = line_idx as u32;
@@ -1391,12 +1410,27 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
                             ui.memory_mut(|m| m.request_focus(editor_id));
                             let shift = ui.input(|i| i.modifiers.shift);
                             code_set_cursor(buf, target_off, shift);
-                        } else if text_resp.drag_started() {
+                        } else if text_resp.drag_started_by(egui::PointerButton::Primary) {
                             ui.memory_mut(|m| m.request_focus(editor_id));
-                            buf.anchor = target_off as u32;
-                            buf.cursor = target_off as u32;
-                        } else if text_resp.dragged() {
-                            buf.cursor = target_off as u32;
+                            // From where the button went down, not where the drag was noticed.
+                            let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer_pos);
+                            let cc = galley.cursor_from_pos(from - text_pos).ccursor.index;
+                            let b = line_text.char_indices().nth(cc).map_or(line_text.len(), |(b, _)| b);
+                            buf.anchor = (*line_byte_start + b) as u32;
+                            buf.cursor = buf.anchor;
+                            buf.text_drag = true;
+                        }
+                    }
+                    // A drag can go over any line, so each line looks if the pointer is on it.
+                    if let Some(p) = drag_at {
+                        let next = text_rect.top() + row_height + ui.spacing().item_spacing.y;
+                        if p.y >= next && line_idx + 1 == line_count {
+                            buf.cursor = buf.text.len() as u32;
+                        } else if (p.y >= text_rect.top() || offset == 0) && (p.y < next || offset + 1 == lines.len()) {
+                            let x = egui::vec2(p.x - text_pos.x, row_height * 0.5);
+                            let cc = galley.cursor_from_pos(x).ccursor.index;
+                            let b = line_text.char_indices().nth(cc).map_or(line_text.len(), |(b, _)| b);
+                            buf.cursor = (*line_byte_start + b) as u32;
                         }
                     }
 
@@ -1462,7 +1496,7 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         let ui = self.current_ui();
         let list_id = ui.make_persistent_id(("list_tree_widget", tab_id, elem_id));
         let bg = egui::Rect::from_min_size(ui.available_rect_before_wrap().min, egui::vec2(ui.available_width(), ui.available_height().max(160.0)));
-        if ui.interact(bg, list_id, egui::Sense::click()).clicked() {
+        if ui.interact(bg, list_id, egui::Sense::click()).clicked() && !ui.memory(|m| m.has_focus(list_id)) {
             ui.memory_mut(|m| m.request_focus(list_id));
         }
         let has_focus = ui.memory(|m| m.has_focus(list_id));

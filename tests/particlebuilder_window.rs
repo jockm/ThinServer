@@ -497,3 +497,79 @@ fn step53_paste_has_no_cr() {
     w.f(vec![Event::Paste("x\r\ny".into())]);
     assert!(!w.b(2).text.contains('\r'));
 }
+
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn lines(n: usize) -> String {
+    (0..n).map(|i| format!("line {i:03}\n")).collect()
+}
+
+#[test]
+fn step56_a_drag_selects_over_several_lines() {
+    let mut w = W::new(&[(2, "ed", ElementKind::Code)]);
+    w.text(2, &lines(100));
+    w.f(vec![]);
+    w.f(vec![]);
+    let (a, b) = (w.at("line 003").unwrap(), w.at("line 006").unwrap());
+    // Down, and then up again past the start
+    for (from, to) in [(a, b), (b, a)] {
+        let (from, to) = (from.left_center(), to.left_center());
+        w.f(vec![Event::PointerMoved(from)]);
+        w.f(vec![button(from, true)]);
+        for i in 1..=10 {
+            w.f(vec![Event::PointerMoved(from + (to - from) * (i as f32 / 10.0))]);
+        }
+        let (anchor, cursor) = (w.b(2).anchor, w.b(2).cursor);
+        assert_eq!((anchor as i32 - cursor as i32).abs(), 27, "three lines of nine bytes");
+        assert_eq!(anchor.min(cursor), 27, "from the start of line 003");
+        w.f(vec![button(to, false)]);
+        w.wait();
+        let end = (w.b(2).anchor, w.b(2).cursor);
+        assert_eq!(end, (anchor, cursor), "still selected after the button is let go");
+    }
+}
+
+#[test]
+fn step56_a_drag_below_the_editor_scrolls() {
+    let mut w = W::new(&[(2, "ed", ElementKind::Code)]);
+    w.text(2, &lines(300));
+    w.f(vec![]);
+    w.f(vec![]);
+    let from = w.at("line 003").unwrap().left_center();
+    w.f(vec![Event::PointerMoved(from)]);
+    w.f(vec![button(from, true)]);
+    w.f(vec![Event::PointerMoved(from + vec2(0., 50.))]);
+    for _ in 0..60 {
+        w.f(vec![Event::PointerMoved(pos2(from.x, 799.))]);
+    }
+    assert!(w.b(2).top_line > 20, "top line {}", w.b(2).top_line);
+    assert_eq!(w.b(2).anchor, 27);
+    let top = w.b(2).top_line;
+    assert!(w.b(2).cursor > (top + 20) * 9, "selected down to the last line in view");
+}
+
+#[test]
+fn step57_an_arrow_after_enter_stays_in_the_editor() {
+    for first in [Key::Enter, Key::Space] {
+        for arrow in [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight] {
+            let mut w = W::new(&[(2, "ed", ElementKind::Code)]);
+            w.text(2, &lines(100));
+            w.f(vec![]);
+            let p = w.at("line 003").unwrap().center();
+            w.click(p, PointerButton::Primary);
+            w.wait();
+            w.f(vec![key(first)]);
+            w.f(vec![key(arrow)]);
+            w.f(vec![]);
+            w.f(vec![Event::Text("Z".into())]);
+            assert!(w.b(2).text.contains('Z'), "a letter after {first:?} and {arrow:?}");
+        }
+    }
+}

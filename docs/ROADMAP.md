@@ -7,6 +7,7 @@ This roadmap consolidates two proposals from the Particle project:
 - `ThinServerFixesForParticleBuilder.md` (proposed 2026-12-28, against commit `7455e3d`) — Steps **35–47** (review findings & fixes required before ParticleBuilder can build on ThinServer 0.2.0)
 - `ThinServerWindowForParticleBuilder.md` (proposed 2026-12-28, against commit `959a38a`) — Steps **48–53** (mouse hit-testing, list focus retention, scrolling, detached dock views, window-edge Move to, stale colour mapping & polish)
 - `ThinServerSessionsForParticleBuilder.md` (proposed 2026-12-28, against commit `52bd0e6`) — Steps **54–55** (per-session widget/dock ID isolation, fill-session switcher, focus-tracked shortcut routing)
+- `ThinServerSelectingForParticleBuilder.md` (proposed 2026-12-29, against commit `c0a04d1`) — Steps **56–57** (multi-line drag selection with edge scrolling, Enter/Space arrow focus retention)
 
 **Target:** ThinServer (`https://github.com/jockm/ThinServer`), protocol version 1 (baseline commit `dc41184`, v0.2.0 at `7455e3d`).  
 **Reference:** `docs/ARCHITECTURE_AND_PROTOCOL.md`
@@ -66,6 +67,8 @@ Recommended implementation order from the proposals: **28** (small, urgent stand
 | 53 | TS-8 | Map stale `CODE_STYLE` across line edits, strip CR on paste, 1-session shortcuts, 4-in-flight pastes | Window Fixes | 8, 10 | Done |
 | 54 | TS-9 | Scope all widget/dock IDs per session & show switcher row for multiple fill sessions | Multi-Session | 8, 9, 10 | Done |
 | 55 | TS-9 | Route shortcuts to the session that last gained keyboard focus (fallback: shown/first) | Multi-Session | 10 | Done |
+| 56 | TS-10 | Multi-line mouse drag selection & edge auto-scroll (`CodeBuffer::text_drag`) | Selecting Fixes | 8 | Done |
+| 57 | TS-10 | Avoid re-requesting focus when already focused so arrows after Enter/Space stay in editor/list | Selecting Fixes | 8, 10 | Done |
 
 **TS-7 recommended order:** move window drawing code out of `src/main.rs` into the library first (for headless `egui::Context::run` tests), then **39** (if git is enabled for anyone), **36** and **37**, **35**, **38**, **41**, **40**, **42**, **43**, **47**, then **44**, **45**, and **46**.
 
