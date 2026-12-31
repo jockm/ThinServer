@@ -10,7 +10,7 @@ use thinsrv::policy::guard::{PolicyConfig, PolicyGuard};
 use thinsrv::proto::codec::{Cursor, Header, Writer};
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionStore;
-use thinsrv::ui::serial_console::{ConsoleTheme, SerialConsoleWindow};
+use thinsrv::ui::serial_console::{ConsoleTheme, SerialConsoleWindow, DEFAULT_SCROLLBACK_LIMIT, TERMINAL_ROWS};
 
 fn unique_temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -217,4 +217,68 @@ fn test_router_console_attach_tx_rx_and_detach() {
     assert!(!attached_after);
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_serial_console_scrollback_selection_and_clear_all() {
+    let mut win = SerialConsoleWindow::new("Scrollback Test", 42);
+    assert_eq!(win.scrollback_limit, DEFAULT_SCROLLBACK_LIMIT);
+    win.scrollback_limit = 10;
+    win.on_console_attach(true);
+
+    // Emit more lines than TERMINAL_ROWS + scrollback_limit
+    let total_lines = TERMINAL_ROWS + 15;
+    for i in 0..total_lines {
+        let line = format!("line-{i:02}\r\n");
+        win.on_console_rx(line.as_bytes());
+    }
+
+    // Scrollback should be capped at 10
+    assert_eq!(win.scrollback_len(), 10);
+    assert_eq!(win.scroll_offset(), 0);
+
+    // Scroll up into history and confirm view stays pinned when new output arrives
+    win.set_scroll_offset(5);
+    assert_eq!(win.scroll_offset(), 5);
+    win.on_console_rx(b"extra\r\n");
+    assert_eq!(win.scroll_offset(), 6);
+
+    // Selection across scrollback + screen (reversed drag order)
+    win.set_selection((6, 2), (0, 0));
+    let selected = win.extract_selected_text().expect("selection expected");
+    assert!(selected.contains("line-"));
+    assert_eq!(selected.lines().count(), 3);
+
+    // Sending TX snaps back to live bottom view
+    assert!(win.on_console_tx(b"x"));
+    assert_eq!(win.scroll_offset(), 0);
+
+    // CSI 3J clears screen and scrollback
+    win.on_console_rx(b"\x1b[3J");
+    assert_eq!(win.scrollback_len(), 0);
+    assert_eq!(win.scroll_offset(), 0);
+    assert!(win.extract_selected_text().is_none());
+
+    // Populate again and verify clear_all() clears screen, scrollback, and selection
+    for i in 0..(TERMINAL_ROWS + 5) {
+        win.on_console_rx(format!("row-{i}\r\n").as_bytes());
+    }
+    assert!(win.scrollback_len() > 0);
+    win.set_selection((0, 0), (5, 0));
+    assert!(win.extract_selected_text().is_some());
+
+    win.clear_all();
+    assert_eq!(win.scrollback_len(), 0);
+    assert_eq!(win.scroll_offset(), 0);
+    assert!(win.extract_selected_text().is_none());
+    assert!(win.extract_visible_text().trim().is_empty());
+
+    // Headless egui render sanity check (egui 0.38)
+    let ctx = eframe::egui::Context::default();
+    let mut open = true;
+    let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+        win.show_window(ui.ctx(), &mut open);
+    });
+    out.textures_delta.clear();
+    assert!(open);
 }

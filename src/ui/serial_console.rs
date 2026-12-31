@@ -10,11 +10,13 @@ pub const CONSOLE_RX: u8 = 0x83;
 
 pub const TERMINAL_COLS: usize = 80;
 pub const TERMINAL_ROWS: usize = 25;
+pub const DEFAULT_SCROLLBACK_LIMIT: usize = 5_000;
 
 const DEFAULT_FONT_SIZE: f32 = 14.0_f32;
 const MIN_FONT_SIZE: f32 = 8.0_f32;
 const MAX_FONT_SIZE: f32 = 36.0_f32;
 const FONT_STEP: f32 = 2.0_f32;
+const SCROLLBAR_WIDTH: f32 = 10.0_f32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleTheme {
@@ -47,6 +49,14 @@ impl ConsoleTheme {
             Self::Light => egui::Color32::from_rgb(255, 255, 255),
             Self::Dark => egui::Color32::from_rgb(0, 0, 0),
             Self::Ocean => egui::Color32::from_rgb(40, 91, 191),
+        }
+    }
+
+    pub fn selection_bg(self) -> egui::Color32 {
+        match self {
+            Self::Light => egui::Color32::from_rgba_unmultiplied(60, 120, 220, 90),
+            Self::Dark => egui::Color32::from_rgba_unmultiplied(120, 175, 255, 95),
+            Self::Ocean => egui::Color32::from_rgba_unmultiplied(255, 255, 255, 85),
         }
     }
 }
@@ -112,6 +122,12 @@ pub struct SerialConsoleWindow {
     pub cr_on_enter: bool,
 
     cells: Vec<TerminalCell>,
+    scrollback: VecDeque<Vec<TerminalCell>>,
+    pub scrollback_limit: usize,
+    scroll_offset: usize,
+    scroll_pixel_accum: f32,
+    selection_anchor: Option<(usize, usize)>,
+    selection_cursor: Option<(usize, usize)>,
     cursor_col: usize,
     cursor_row: usize,
     saved_cursor: (usize, usize),
@@ -144,6 +160,12 @@ impl SerialConsoleWindow {
             theme: ConsoleTheme::Light,
             cr_on_enter: true,
             cells: vec![TerminalCell::default(); TERMINAL_COLS * TERMINAL_ROWS],
+            scrollback: VecDeque::new(),
+            scrollback_limit: DEFAULT_SCROLLBACK_LIMIT,
+            scroll_offset: 0,
+            scroll_pixel_accum: 0.0,
+            selection_anchor: None,
+            selection_cursor: None,
             cursor_col: 0,
             cursor_row: 0,
             saved_cursor: (0, 0),
@@ -192,6 +214,8 @@ impl SerialConsoleWindow {
         if !self.attached || bytes.is_empty() {
             return false;
         }
+        self.scroll_offset = 0;
+        self.scroll_pixel_accum = 0.0;
         self.tx_bytes_total = self.tx_bytes_total.saturating_add(bytes.len() as u64);
         self.tx_queue.push_back(bytes.to_vec());
         true
@@ -224,6 +248,135 @@ impl SerialConsoleWindow {
         self.pen = PenStyle::default();
         self.parse_state = AnsiParseState::Normal;
         self.utf8_buf.clear();
+        self.clear_selection();
+    }
+
+    pub fn clear_scrollback(&mut self) {
+        self.scrollback.clear();
+        self.scroll_offset = 0;
+        self.scroll_pixel_accum = 0.0;
+        self.clear_selection();
+    }
+
+    /// Clears the active screen, scrollback history, and selection (like ⌘K on macOS Terminal).
+    pub fn clear_all(&mut self) {
+        self.clear_screen();
+        self.clear_scrollback();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection_anchor = None;
+        self.selection_cursor = None;
+    }
+
+    /// Number of lines currently stored in the scrollback buffer.
+    pub fn scrollback_len(&self) -> usize {
+        self.scrollback.len()
+    }
+
+    /// Current upward scroll offset in lines (`0` = live bottom view).
+    pub fn scroll_offset(&self) -> usize {
+        self.scroll_offset
+    }
+
+    /// Set the upward scroll offset, clamped to `0..=scrollback_len()`.
+    pub fn set_scroll_offset(&mut self, offset: usize) {
+        self.scroll_offset = offset.min(self.scrollback.len());
+    }
+
+    /// Programmatically set a mouse selection using `(col, abs_row)` coordinates
+    /// where `abs_row` indexes across `scrollback` followed by active screen rows.
+    pub fn set_selection(&mut self, anchor: (usize, usize), cursor: (usize, usize)) {
+        let max_row = self.scrollback.len() + TERMINAL_ROWS - 1;
+        let clamp = |(c, r): (usize, usize)| (c.min(TERMINAL_COLS - 1), r.min(max_row));
+        self.selection_anchor = Some(clamp(anchor));
+        self.selection_cursor = Some(clamp(cursor));
+    }
+
+    /// Returns normalized selection bounds `((start_col, start_abs_row), (end_col, end_abs_row))`.
+    pub fn selected_range(&self) -> Option<((usize, usize), (usize, usize))> {
+        let a = self.selection_anchor?;
+        let b = self.selection_cursor?;
+        let key = |p: (usize, usize)| (p.1, p.0);
+        if key(a) <= key(b) {
+            Some((a, b))
+        } else {
+            Some((b, a))
+        }
+    }
+
+    fn cell_at_abs(&self, col: usize, abs_row: usize) -> TerminalCell {
+        let sb_len = self.scrollback.len();
+        if abs_row < sb_len {
+            self.scrollback[abs_row]
+                .get(col)
+                .copied()
+                .unwrap_or_default()
+        } else {
+            let screen_row = abs_row - sb_len;
+            if screen_row < TERMINAL_ROWS {
+                self.cells[Self::cell_idx(col, screen_row)]
+            } else {
+                TerminalCell::default()
+            }
+        }
+    }
+
+    /// Extracts the currently selected text across scrollback and visible screen, if any.
+    pub fn extract_selected_text(&self) -> Option<String> {
+        let ((start_col, start_row), (end_col, end_row)) = self.selected_range()?;
+        let mut lines = Vec::with_capacity(end_row.saturating_sub(start_row) + 1);
+        for abs_row in start_row..=end_row {
+            let c_start = if abs_row == start_row { start_col } else { 0 };
+            let c_end = if abs_row == end_row {
+                end_col.min(TERMINAL_COLS - 1)
+            } else {
+                TERMINAL_COLS - 1
+            };
+            let mut line = String::new();
+            if c_start <= c_end {
+                for col in c_start..=c_end {
+                    line.push(self.cell_at_abs(col, abs_row).ch);
+                }
+            }
+            lines.push(line.trim_end().to_string());
+        }
+        Some(lines.join("\n"))
+    }
+
+    /// Extracts the visible terminal screen text.
+    pub fn extract_visible_text(&self) -> String {
+        let top_abs_row = self.scrollback.len().saturating_sub(self.scroll_offset);
+        let mut text = String::new();
+        for row in 0..TERMINAL_ROWS {
+            let abs_row = top_abs_row + row;
+            for col in 0..TERMINAL_COLS {
+                text.push(self.cell_at_abs(col, abs_row).ch);
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    fn copy_to_clipboard(&mut self, ctx: &egui::Context) {
+        let text = self
+            .extract_selected_text()
+            .unwrap_or_else(|| self.extract_visible_text());
+        self.clipboard_cache = text.clone();
+        ctx.copy_text(text);
+    }
+
+    fn paste_from_clipboard(&mut self) {
+        if !self.attached || self.clipboard_cache.is_empty() {
+            return;
+        }
+        let payload = self.clipboard_cache.clone();
+        let bytes = if self.cr_on_enter {
+            payload.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+        } else {
+            payload.into_bytes()
+        };
+        let _ = self.on_console_tx(&bytes);
     }
 
     fn cell_idx(col: usize, row: usize) -> usize {
@@ -234,6 +387,39 @@ impl SerialConsoleWindow {
         if lines == 0 {
             return;
         }
+        let save_count = lines.min(TERMINAL_ROWS);
+        let mut evicted = 0usize;
+        if self.scrollback_limit > 0 {
+            for r in 0..save_count {
+                let row_start = r * TERMINAL_COLS;
+                let row_slice = self.cells[row_start..row_start + TERMINAL_COLS].to_vec();
+                self.scrollback.push_back(row_slice);
+                if self.scrollback.len() > self.scrollback_limit {
+                    self.scrollback.pop_front();
+                    evicted += 1;
+                }
+            }
+            if self.scroll_offset > 0 {
+                self.scroll_offset =
+                    (self.scroll_offset + save_count).min(self.scrollback.len());
+            }
+        }
+        if evicted > 0 {
+            let shift_point = |p: (usize, usize)| -> Option<(usize, usize)> {
+                p.1.checked_sub(evicted).map(|new_r| (p.0, new_r))
+            };
+            match (self.selection_anchor, self.selection_cursor) {
+                (Some(a), Some(b)) => match (shift_point(a), shift_point(b)) {
+                    (Some(na), Some(nb)) => {
+                        self.selection_anchor = Some(na);
+                        self.selection_cursor = Some(nb);
+                    }
+                    _ => self.clear_selection(),
+                },
+                _ => {}
+            }
+        }
+
         if lines >= TERMINAL_ROWS {
             self.cells.fill(TerminalCell::default());
             return;
@@ -439,8 +625,12 @@ impl SerialConsoleWindow {
                             *cell = TerminalCell::default();
                         }
                     }
-                    2 | 3 => {
+                    2 => {
                         self.cells.fill(TerminalCell::default());
+                    }
+                    3 => {
+                        self.cells.fill(TerminalCell::default());
+                        self.clear_scrollback();
                     }
                     _ => {}
                 }
@@ -613,6 +803,14 @@ impl SerialConsoleWindow {
                     if modifiers.command && key == egui::Key::V {
                         continue;
                     }
+                    if modifiers.command && key == egui::Key::C {
+                        self.copy_to_clipboard(ctx);
+                        continue;
+                    }
+                    if modifiers.command && key == egui::Key::K {
+                        self.clear_all();
+                        continue;
+                    }
                     if let Some(bytes) = self.translate_key_event(key, modifiers) {
                         let _ = self.on_console_tx(&bytes);
                     }
@@ -687,15 +885,35 @@ impl SerialConsoleWindow {
                 if ui.small_button("Reset").clicked() {
                     self.reset_zoom();
                 }
-                if ui.small_button("Clear").clicked() {
-                    self.clear_screen();
+                if ui
+                    .small_button("Clear")
+                    .on_hover_text("Clear screen and scrollback (⌘K)")
+                    .clicked()
+                {
+                    self.clear_all();
                 }
                 ui.checkbox(&mut self.cr_on_enter, "CR");
             });
         });
     }
 
+    fn pointer_to_cell(
+        pos: egui::Pos2,
+        rect: egui::Rect,
+        cell_w: f32,
+        cell_h: f32,
+        top_abs_row: usize,
+    ) -> (usize, usize) {
+        let col = ((pos.x - rect.min.x) / cell_w).floor().clamp(0.0, (TERMINAL_COLS - 1) as f32)
+            as usize;
+        let row = ((pos.y - rect.min.y) / cell_h).floor().clamp(0.0, (TERMINAL_ROWS - 1) as f32)
+            as usize;
+        (col, top_abs_row + row)
+    }
+
     fn render_grid(&mut self, ui: &mut egui::Ui) {
+        self.sync_clipboard_events(ui);
+
         let font_id = egui::FontId::monospace(self.font_size);
         let (cell_w, cell_h) = ui.fonts_mut(|f| {
             let w = f.glyph_width(&font_id, 'M').max(4.0_f32);
@@ -703,28 +921,101 @@ impl SerialConsoleWindow {
             (w, h)
         });
 
-        let desired_size = egui::vec2(
-            cell_w * TERMINAL_COLS as f32,
-            cell_h * TERMINAL_ROWS as f32,
+        let grid_w = cell_w * TERMINAL_COLS as f32;
+        let grid_h = cell_h * TERMINAL_ROWS as f32;
+        let show_scrollbar = !self.scrollback.is_empty();
+        let sb_reserve = if show_scrollbar {
+            SCROLLBAR_WIDTH + 2.0_f32
+        } else {
+            0.0_f32
+        };
+
+        let (outer_rect, _) =
+            ui.allocate_exact_size(egui::vec2(grid_w + sb_reserve, grid_h), egui::Sense::hover());
+        let rect = egui::Rect::from_min_size(outer_rect.min, egui::vec2(grid_w, grid_h));
+        let resp = ui.interact(
+            rect,
+            ui.scope_id().with("serial_console_grid").with(self.session_id),
+            egui::Sense::click_and_drag(),
         );
-        let (rect, resp) = ui.allocate_exact_size(desired_size, egui::Sense::click());
-        if resp.clicked() {
-            resp.request_focus();
+
+        let sb_len = self.scrollback.len();
+        self.scroll_offset = self.scroll_offset.min(sb_len);
+
+        // Mouse wheel / trackpad scrolling over the terminal grid
+        if resp.hovered() && sb_len > 0 {
+            let delta_y = ui.input(|i| i.smooth_scroll_delta.y);
+            if delta_y.abs() > 0.01_f32 {
+                self.scroll_pixel_accum += delta_y;
+                let lines = (self.scroll_pixel_accum / cell_h).trunc() as isize;
+                if lines != 0 {
+                    self.scroll_pixel_accum -= lines as f32 * cell_h;
+                    if lines > 0 {
+                        self.scroll_offset =
+                            self.scroll_offset.saturating_add(lines as usize).min(sb_len);
+                    } else {
+                        self.scroll_offset =
+                            self.scroll_offset.saturating_sub(lines.unsigned_abs());
+                    }
+                }
+            }
         }
+
+        let top_abs_row = sb_len.saturating_sub(self.scroll_offset);
+
+        // Click to focus and clear selection; drag to select text
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            resp.request_focus();
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let cell = Self::pointer_to_cell(pos, rect, cell_w, cell_h, top_abs_row);
+                self.selection_anchor = Some(cell);
+                self.selection_cursor = Some(cell);
+            }
+        } else if resp.dragged_by(egui::PointerButton::Primary) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                let cell = Self::pointer_to_cell(pos, rect, cell_w, cell_h, top_abs_row);
+                self.selection_cursor = Some(cell);
+            }
+        } else if resp.clicked_by(egui::PointerButton::Primary) {
+            resp.request_focus();
+            self.clear_selection();
+        }
+
+        // Right-click context menu with Copy and Paste
+        resp.context_menu(|cui| {
+            let has_selection = self.selected_range().is_some();
+            let copy_label = if has_selection { "Copy" } else { "Copy Screen" };
+            if cui.button(copy_label).clicked() {
+                self.copy_to_clipboard(cui.ctx());
+                cui.close();
+            }
+
+            let can_paste = self.attached && !self.clipboard_cache.is_empty();
+            if cui
+                .add_enabled(can_paste, egui::Button::new("Paste"))
+                .clicked()
+            {
+                self.paste_from_clipboard();
+                cui.close();
+            }
+        });
 
         let has_focus = resp.has_focus();
         self.capture_keyboard_input(ui.ctx(), has_focus);
 
         let default_bg = self.theme.default_bg();
         let default_fg = self.theme.default_fg();
+        let selection_bg = self.theme.selection_bg();
+        let selection = self.selected_range();
         let painter = ui.painter_at(rect);
 
         painter.rect_filled(rect, 0.0_f32, default_bg);
 
         // Pass 1: cell backgrounds
         for row in 0..TERMINAL_ROWS {
+            let abs_row = top_abs_row + row;
             for col in 0..TERMINAL_COLS {
-                let cell = self.cells[Self::cell_idx(col, row)];
+                let cell = self.cell_at_abs(col, abs_row);
                 let bg = if cell.inverse {
                     cell.fg.unwrap_or(default_fg)
                 } else if let Some(c) = cell.bg {
@@ -740,10 +1031,34 @@ impl SerialConsoleWindow {
             }
         }
 
+        // Pass 1.5: selection highlight overlay
+        if let Some(((sc, sr), (ec, er))) = selection {
+            for row in 0..TERMINAL_ROWS {
+                let abs_row = top_abs_row + row;
+                if abs_row < sr || abs_row > er {
+                    continue;
+                }
+                let c_start = if abs_row == sr { sc } else { 0 };
+                let c_end = if abs_row == er {
+                    ec.min(TERMINAL_COLS - 1)
+                } else {
+                    TERMINAL_COLS - 1
+                };
+                if c_start <= c_end {
+                    let sel_rect = egui::Rect::from_min_size(
+                        rect.min + egui::vec2(c_start as f32 * cell_w, row as f32 * cell_h),
+                        egui::vec2((c_end - c_start + 1) as f32 * cell_w, cell_h),
+                    );
+                    painter.rect_filled(sel_rect, 0.0_f32, selection_bg);
+                }
+            }
+        }
+
         // Pass 2: glyphs and underlines
         for row in 0..TERMINAL_ROWS {
+            let abs_row = top_abs_row + row;
             for col in 0..TERMINAL_COLS {
-                let cell = self.cells[Self::cell_idx(col, row)];
+                let cell = self.cell_at_abs(col, abs_row);
                 let cell_min = rect.min + egui::vec2(col as f32 * cell_w, row as f32 * cell_h);
 
                 if cell.ch != ' ' && cell.ch != '\0' {
@@ -788,29 +1103,81 @@ impl SerialConsoleWindow {
             }
         }
 
-        // Pass 3: cursor
+        // Pass 3: cursor (only when within visible viewport)
         if self.cursor_visible {
-            let c_col = self.cursor_col.min(TERMINAL_COLS - 1);
-            let c_row = self.cursor_row.min(TERMINAL_ROWS - 1);
-            let cur_rect = egui::Rect::from_min_size(
-                rect.min + egui::vec2(c_col as f32 * cell_w, c_row as f32 * cell_h),
-                egui::vec2(cell_w, cell_h),
-            );
-            if has_focus && self.attached {
-                painter.rect_stroke(
-                    cur_rect,
-                    0.0_f32,
-                    egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(120, 210, 145)),
-                    egui::StrokeKind::Inside,
+            let cursor_abs_row = sb_len + self.cursor_row.min(TERMINAL_ROWS - 1);
+            if cursor_abs_row >= top_abs_row && cursor_abs_row < top_abs_row + TERMINAL_ROWS {
+                let c_col = self.cursor_col.min(TERMINAL_COLS - 1);
+                let c_row = cursor_abs_row - top_abs_row;
+                let cur_rect = egui::Rect::from_min_size(
+                    rect.min + egui::vec2(c_col as f32 * cell_w, c_row as f32 * cell_h),
+                    egui::vec2(cell_w, cell_h),
                 );
-            } else {
-                painter.rect_stroke(
-                    cur_rect,
-                    0.0_f32,
-                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(130, 140, 155)),
-                    egui::StrokeKind::Inside,
-                );
+                if has_focus && self.attached {
+                    painter.rect_stroke(
+                        cur_rect,
+                        0.0_f32,
+                        egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(120, 210, 145)),
+                        egui::StrokeKind::Inside,
+                    );
+                } else {
+                    painter.rect_stroke(
+                        cur_rect,
+                        0.0_f32,
+                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(130, 140, 155)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
             }
+        }
+
+        // Optional scrollbar on the right edge when scrollback has lines
+        if show_scrollbar {
+            let sb_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.max.x + 2.0_f32, rect.min.y),
+                egui::vec2(SCROLLBAR_WIDTH, grid_h),
+            );
+            let sb_resp = ui.interact(
+                sb_rect,
+                ui.scope_id()
+                    .with("serial_console_scrollbar")
+                    .with(self.session_id),
+                egui::Sense::click_and_drag(),
+            );
+            let total_rows = (sb_len + TERMINAL_ROWS) as f32;
+            let thumb_h = (TERMINAL_ROWS as f32 / total_rows * grid_h)
+                .clamp(16.0_f32, grid_h);
+            let track_travel = (grid_h - thumb_h).max(1.0_f32);
+            let frac_from_top = if sb_len > 0 {
+                (sb_len - self.scroll_offset) as f32 / sb_len as f32
+            } else {
+                1.0_f32
+            };
+            let thumb_y = sb_rect.min.y + frac_from_top * track_travel;
+            let thumb_rect = egui::Rect::from_min_size(
+                egui::pos2(sb_rect.min.x + 1.0_f32, thumb_y),
+                egui::vec2(SCROLLBAR_WIDTH - 2.0_f32, thumb_h),
+            );
+
+            if sb_resp.dragged() || sb_resp.clicked() {
+                if let Some(pos) = sb_resp.interact_pointer_pos() {
+                    let rel = ((pos.y - sb_rect.min.y - thumb_h * 0.5_f32) / track_travel)
+                        .clamp(0.0_f32, 1.0_f32);
+                    let target_top = (rel * sb_len as f32).round() as usize;
+                    self.scroll_offset = sb_len.saturating_sub(target_top);
+                    self.scroll_pixel_accum = 0.0;
+                }
+            }
+
+            let sb_painter = ui.painter_at(sb_rect);
+            let track_color = egui::Color32::from_rgba_unmultiplied(128, 128, 128, 35);
+            let thumb_color = if sb_resp.hovered() || sb_resp.dragged() {
+                egui::Color32::from_rgba_unmultiplied(160, 160, 160, 190)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(140, 140, 140, 125)
+            };
+            sb_painter.rect_filled(sb_rect, 3.0_f32, track_color);
+            sb_painter.rect_filled(thumb_rect, 3.0_f32, thumb_color);
         }
     }
 
@@ -853,8 +1220,6 @@ impl SerialConsoleWindow {
     }
 
     fn render_footer(&mut self, ui: &mut egui::Ui) {
-        self.sync_clipboard_events(ui);
-
         ui.horizontal(|ui| {
             ui.label(&self.last_status);
             ui.separator();
@@ -863,21 +1228,25 @@ impl SerialConsoleWindow {
                 self.cursor_row + 1,
                 self.cursor_col.min(TERMINAL_COLS - 1) + 1
             ));
+            if self.scroll_offset > 0 {
+                ui.separator();
+                ui.label(format!(
+                    "↑ {}/{}",
+                    self.scroll_offset,
+                    self.scrollback.len()
+                ));
+            }
 
+            let has_selection = self.selected_range().is_some();
             let copy_button = ui
                 .add(egui::Button::new("Copy"))
-                .on_hover_text("Copy whole terminal screen to clipboard");
+                .on_hover_text(if has_selection {
+                    "Copy selected text to clipboard"
+                } else {
+                    "Copy whole terminal screen to clipboard"
+                });
             if copy_button.clicked() {
-                let mut text = String::new();
-                for row in 0..TERMINAL_ROWS {
-                    for col in 0..TERMINAL_COLS {
-                        let cell = self.cells[Self::cell_idx(col, row)];
-                        text.push(cell.ch);
-                    }
-                    text.push('\n');
-                }
-                self.clipboard_cache = text.clone();
-                ui.ctx().copy_text(text);
+                self.copy_to_clipboard(ui.ctx());
             }
 
             let can_paste = self.attached && !self.clipboard_cache.is_empty();
@@ -889,13 +1258,7 @@ impl SerialConsoleWindow {
                     "Attach console before pasting"
                 });
             if paste_button.clicked() {
-                let payload = self.clipboard_cache.clone();
-                let bytes = if self.cr_on_enter {
-                    payload.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
-                } else {
-                    payload.into_bytes()
-                };
-                let _ = self.on_console_tx(&bytes);
+                self.paste_from_clipboard();
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
