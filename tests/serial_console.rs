@@ -10,7 +10,9 @@ use thinsrv::policy::guard::{PolicyConfig, PolicyGuard};
 use thinsrv::proto::codec::{Cursor, Header, Writer};
 use thinsrv::proto::constants::*;
 use thinsrv::state::session::SessionStore;
-use thinsrv::ui::serial_console::{ConsoleTheme, SerialConsoleWindow, DEFAULT_SCROLLBACK_LIMIT, TERMINAL_ROWS};
+use thinsrv::ui::serial_console::{
+    format_baud_rate, ConsoleTheme, SerialConsoleWindow, DEFAULT_SCROLLBACK_LIMIT, TERMINAL_ROWS,
+};
 
 fn unique_temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -281,4 +283,15 @@ fn test_serial_console_scrollback_selection_and_clear_all() {
     });
     out.textures_delta.clear();
     assert!(open);
+}
+
+#[test]
+fn test_format_baud_rate() {
+    assert_eq!(format_baud_rate(1_000_000), "1M");
+    assert_eq!(format_baud_rate(1_500_000), "1.5M");
+    assert_eq!(format_baud_rate(921_600), "921.6K");
+    assert_eq!(format_baud_rate(115_200), "115.2K");
+    assert_eq!(format_baud_rate(9_600), "9.6K");
+    assert_eq!(format_baud_rate(100_000), "100K");
+    assert_eq!(format_baud_rate(300), "300");
 }

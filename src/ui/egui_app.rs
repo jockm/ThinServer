@@ -19,7 +19,7 @@ use crate::ui::code_editor::{CodeBuffer, QueuedUserAction};
 use crate::ui::dock::{DockDropEdge, DockLayout, DockNode};
 use crate::ui::framebuffer::{FbInputEvent, FramebufferWindow};
 use crate::ui::items::{ItemEvtMsg, ListTree};
-use crate::ui::serial_console::{ConsoleTheme, SerialConsoleWindow};
+use crate::ui::serial_console::{format_baud_rate, ConsoleTheme, SerialConsoleWindow};
 use crate::ui::types::{LayoutHint, TabLayoutMode, UiEvent};
 use crate::ui::ui_host::{UiBackend, UiHost};
 
@@ -2483,8 +2483,9 @@ impl DirectConsoleEntry {
         on_change: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         let worker = DirectSerialWorker::spawn(cfg, on_change);
+        let baud_label = format_baud_rate(cfg.baud_rate);
         let mut window = SerialConsoleWindow::new(
-            format!("{} ({} @ {})", cfg.name, cfg.device, cfg.baud_rate),
+            format!("{} ({} @ {baud_label})", cfg.name, cfg.device),
             0,
         );
         window.cr_on_enter = cfg.cr_on_enter;
@@ -2493,7 +2494,7 @@ impl DirectConsoleEntry {
             "ocean" => ConsoleTheme::Ocean,
             _ => ConsoleTheme::Dark,
         };
-        window.last_status = format!("Connecting to {} @ {}...", cfg.device, cfg.baud_rate);
+        window.last_status = format!("Connecting to {} @ {baud_label}...", cfg.device);
         Self {
             worker,
             window,
@@ -2508,7 +2509,8 @@ impl DirectConsoleEntry {
                     self.window.on_console_attach(false);
                     self.window.last_status = format!(
                         "Connected: {} @ {} (8N1)",
-                        self.worker.device, self.worker.baud_rate
+                        self.worker.device,
+                        format_baud_rate(self.worker.baud_rate)
                     );
                 }
                 SerialConsoleEvent::Disconnected(reason) => {

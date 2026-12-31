@@ -120,7 +120,6 @@ Users can drag tabs onto the center or any edge (`Left`, `Right`, `Top`, `Bottom
 
 - Connection badge (`● ATTACHED` / `○ DETACHED`), title, and dimensions (`80x25`).
 - **`CR` checkbox:** Converts Enter/newline (`\n` / `\r\n`) to `\r` on transmit.
-- **`Clear` button:** Clears the active screen, scrollback buffer, scroll offset, and selection (tooltip: `Clear screen and scrollback (⌘K)`).
 - **`Reset` button:** Resets terminal font size to the default (`14pt`).
 - **Theme selector:** `Light`, `Dark`, or `Ocean` (each defines default foreground, background, and selection highlight colors).
 - **Zoom controls (`+` / `-`):** Adjusts monospace font size between `8pt` and `36pt` in `2pt` steps.
@@ -132,7 +131,8 @@ Users can drag tabs onto the center or any edge (`Left`, `Right`, `Top`, `Bottom
 - **Right-click** anywhere in the terminal grid to open the context menu with:
   - **Copy** (when text is selected) or **Copy Screen** (when nothing is selected).
   - **Paste** (enabled when attached and the clipboard is non-empty).
-- **Footer buttons:** **Copy** and **Paste** mirror the context menu actions. Trailing whitespace is trimmed per line when copying a selection.
+- **Footer buttons:** **Clear** (clears screen, scrollback, and selection; tooltip: `Clear screen and scrollback (⌘K)`), **Copy**, and **Paste** appear in that order in the footer. Trailing whitespace is trimmed per line when copying a selection.
+- Direct serial console titles and status text abbreviate baud rates via `format_baud_rate` (e.g. `1000000` → `1M`, `115200` → `115.2K`, `9600` → `9.6K`).
 - **Keyboard shortcuts (when focused):**
   - `⌘C` — Copy selection (or visible screen if no selection).
   - `⌘K` — Clear screen and scrollback (`clear_all()`).

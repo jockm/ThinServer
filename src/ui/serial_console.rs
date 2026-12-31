@@ -18,6 +18,31 @@ const MAX_FONT_SIZE: f32 = 36.0_f32;
 const FONT_STEP: f32 = 2.0_f32;
 const SCROLLBAR_WIDTH: f32 = 10.0_f32;
 
+/// Formats a baud rate concisely (e.g. `1_000_000` -> `"1M"`, `115_200` -> `"115.2K"`, `9_600` -> `"9.6K"`).
+pub fn format_baud_rate(baud: u32) -> String {
+    if baud >= 1_000_000 {
+        let whole = baud / 1_000_000;
+        let rem = baud % 1_000_000;
+        if rem == 0 {
+            format!("{whole}M")
+        } else {
+            let frac = format!("{rem:06}");
+            format!("{whole}.{}M", frac.trim_end_matches('0'))
+        }
+    } else if baud >= 1_000 {
+        let whole = baud / 1_000;
+        let rem = baud % 1_000;
+        if rem == 0 {
+            format!("{whole}K")
+        } else {
+            let frac = format!("{rem:03}");
+            format!("{whole}.{}K", frac.trim_end_matches('0'))
+        }
+    } else {
+        baud.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleTheme {
     Light,
@@ -885,13 +910,6 @@ impl SerialConsoleWindow {
                 if ui.small_button("Reset").clicked() {
                     self.reset_zoom();
                 }
-                if ui
-                    .small_button("Clear")
-                    .on_hover_text("Clear screen and scrollback (⌘K)")
-                    .clicked()
-                {
-                    self.clear_all();
-                }
                 ui.checkbox(&mut self.cr_on_enter, "CR");
             });
         });
@@ -1235,6 +1253,14 @@ impl SerialConsoleWindow {
                     self.scroll_offset,
                     self.scrollback.len()
                 ));
+            }
+
+            if ui
+                .add(egui::Button::new("Clear"))
+                .on_hover_text("Clear screen and scrollback (⌘K)")
+                .clicked()
+            {
+                self.clear_all();
             }
 
             let has_selection = self.selected_range().is_some();
