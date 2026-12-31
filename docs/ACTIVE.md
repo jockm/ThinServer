@@ -5,6 +5,11 @@
 **Source Proposals:** Particle `Documentation/Proposals/InProgress/{ThinServerWindowLayout.md,ThinServerForParticleBuilder.md,ThinServerFixesForParticleBuilder.md,ThinServerWindowForParticleBuilder.md,ThinServerSessionsForParticleBuilder.md,ThinServerSelectingForParticleBuilder.md}`
 
 ## Recent Completed Work
+- **Direct Serial Consoles & Protocol-Over-Serial (`src/serial/`):**
+  - Added `serialport = "4"` dependency and `[[serial_consoles]]` / `[[serial_links]]` TOML array-of-tables configuration in `src/config.rs` with cross-feature duplicate-device validation (including symlink canonicalization on Unix and case-insensitive matching on Windows).
+  - Implemented low-overhead SLIP (RFC 1055) + CRC-16/CCITT-FALSE framing (`src/serial/framing.rs`) for pin-constrained/FPGA serial links without altering the inner ThinServer v1 packet format.
+  - Added auto-reconnecting `8N1` (no flow control) background workers for standalone direct serial consoles (`src/serial/console.rs`, integrated into `ThinServerApp` independently of UDP sessions) and protocol-over-serial links (`src/serial/link.rs`, mapped to synthetic internal IPs `127.127.0.1..=254` and routed through `ServerCore::send_datagram` / `send_raw`).
+  - Added `tests/serial_transport.rs` and updated `thinsrv.example.toml`.
 - **UI Stack Upgrade (`eframe`/`egui 0.38.1`, `egui_dock 0.23.0`):**
   - Migrated `ThinServerApp` and `demo_serial_console_80x25` to `eframe::App::ui` / `egui::Panel`.
   - Updated `egui_dock` usage (`LeafNode`, `SplitNode`, `TabViewer::id`, `is_closeable`, `OnCloseResponse`, `NodePath`).

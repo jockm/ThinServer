@@ -26,6 +26,7 @@ use crate::net::udp::{InboundCheck, InboundDatagram, UdpBridge, UdpReceiver};
 use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::{Cursor, Header, Writer};
 use crate::proto::constants::*;
+use crate::serial::link::SerialLinkManager;
 use crate::state::session::SessionStore;
 use crate::ui::framebuffer::FramebufferState;
 use crate::ui::types::UiEvent;
@@ -49,6 +50,7 @@ pub struct ServerCore {
     pub net_proxy: NetProxyManager,
     pub git: GitJobManager,
     pub udp: UdpBridge,
+    pub serial_links: SerialLinkManager,
     pub server_name: String,
     pub advertise_port: u16,
     start_instant: Instant,
@@ -76,6 +78,7 @@ impl ServerCore {
             net_proxy: NetProxyManager::new(),
             git: GitJobManager::new(),
             udp,
+            serial_links: SerialLinkManager::new(),
             server_name,
             advertise_port,
             start_instant: Instant::now(),
@@ -104,6 +107,33 @@ impl ServerCore {
         .with_framebuffers(&mut self.framebuffers)
     }
 
+    /// Sends an already-encoded packet to either a serial link (if `dest.ip()` is a
+    /// synthetic serial-link IP) or the UDP socket.
+    pub fn send_raw(&self, dest: SocketAddrV4, raw: &[u8]) -> Result<(), u16> {
+        if self.serial_links.send_raw(*dest.ip(), raw) {
+            return Ok(());
+        }
+        self.udp.resend_raw(dest, raw)
+    }
+
+    /// Encodes and sends a packet via serial link or UDP, tracking `THINS_FLAG_ACK_REQ`
+    /// retries identically for both transports.
+    pub fn send_datagram(
+        &mut self,
+        dest: SocketAddrV4,
+        hdr: &Header,
+        payload: &[u8],
+        now_ms: u64,
+    ) -> Result<(), u16> {
+        if self.serial_links.contains_ip(*dest.ip()) {
+            let raw = hdr.encode(payload)?;
+            self.serial_links.send_raw(*dest.ip(), &raw);
+            self.udp.track_pending_ack(dest, hdr, raw, now_ms);
+            return Ok(());
+        }
+        self.udp.send_datagram(dest, hdr, payload, now_ms)
+    }
+
     /// Handles one inbound datagram: an `ACK` clears a pending retransmission; a
     /// retransmitted request is answered with its original replies; anything else is
     /// routed, answered, and its replies remembered for retries.
@@ -117,7 +147,7 @@ impl ServerCore {
             }
             if let InboundCheck::Duplicate(cached) = self.udp.check_inbound(dgram.src, hdr) {
                 for (dest, raw) in cached {
-                    let _ = self.udp.resend_raw(dest, &raw);
+                    let _ = self.send_raw(dest, &raw);
                 }
                 return;
             }
@@ -129,13 +159,22 @@ impl ServerCore {
 
         let outbound = self.router().handle_datagram(dgram.src, &dgram.raw, now_ms);
         for pkt in outbound {
-            let _ = self
-                .udp
-                .send_datagram(pkt.dest, &pkt.header, &pkt.payload, now_ms);
+            let _ = self.send_datagram(pkt.dest, &pkt.header, &pkt.payload, now_ms);
             if let (Some(hdr), Ok(raw)) = (&req_hdr, pkt.header.encode(&pkt.payload)) {
                 self.udp.remember_reply(dgram.src, hdr, pkt.dest, raw);
             }
         }
+    }
+
+    /// Drains any decoded packets waiting from configured `[[serial_links]]`.
+    /// Returns the number of packets handled.
+    pub fn drain_serial_inbound(&mut self) -> usize {
+        let incoming = self.serial_links.drain_inbound();
+        let count = incoming.len();
+        for dgram in incoming {
+            self.handle_inbound(&dgram);
+        }
+        count
     }
 
     /// Runs the timers: drains completed async `NET_OPEN` connects, expires
@@ -146,7 +185,10 @@ impl ServerCore {
         self.drain_net_opens(now_ms);
         self.router().prune_expired_sessions(now_ms);
         self.tick_code_edits(now_ms);
-        self.udp.tick_retries(now_ms);
+        let due = self.udp.take_due_retries(now_ms);
+        for (dest, raw) in due {
+            let _ = self.send_raw(dest, &raw);
+        }
     }
 
     /// Sends up to `THINS_CODE_MAX_IN_FLIGHT` unacknowledged code edits per buffer
@@ -177,7 +219,7 @@ impl ServerCore {
                 status: THINS_OK,
             };
             let dest = SocketAddrV4::new(ip, port);
-            let _ = self.udp.send_datagram(dest, &hdr, &payload, now_ms);
+            let _ = self.send_datagram(dest, &hdr, &payload, now_ms);
         }
     }
 
@@ -189,7 +231,7 @@ impl ServerCore {
         payload: &[u8],
         now_ms: u64,
     ) {
-        let _ = self.udp.send_datagram(src, reply_hdr, payload, now_ms);
+        let _ = self.send_datagram(src, reply_hdr, payload, now_ms);
         if let Ok(raw) = reply_hdr.encode(payload) {
             self.udp.remember_reply(src, req_hdr, src, raw);
         }
@@ -326,7 +368,7 @@ impl ServerCore {
             let seq = self.udp.alloc_seq(evt.session_id);
             if let Ok((hdr, payload)) = PacketRouter::encode_ui_event(seq, &evt) {
                 let dest = SocketAddrV4::new(owner_ip, reply_port);
-                let _ = self.udp.send_datagram(dest, &hdr, &payload, now_ms);
+                let _ = self.send_datagram(dest, &hdr, &payload, now_ms);
             }
         }
     }
@@ -354,7 +396,7 @@ impl ServerCore {
             status: THINS_OK,
         };
         let dest = SocketAddrV4::new(owner_ip, reply_port);
-        let _ = self.udp.send_datagram(dest, &hdr, payload, now_ms);
+        let _ = self.send_datagram(dest, &hdr, payload, now_ms);
     }
 }
 
@@ -416,11 +458,14 @@ pub fn spawn_network_thread(
                         None
                     }
                 };
-                let got_any = first.is_some();
+                let mut got_any = first.is_some();
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut guard = lock_core(&core);
                     if let Some(dgram) = first {
                         guard.handle_inbound(&dgram);
+                    }
+                    if guard.drain_serial_inbound() > 0 {
+                        got_any = true;
                     }
                     guard.tick();
                 }));

@@ -13,12 +13,13 @@ use eframe::egui;
 use crate::core::router::PacketRouter;
 use crate::core::server::{lock_core, NetworkThread, ServerCore};
 use crate::proto::constants::*;
+use crate::serial::console::{DirectSerialWorker, SerialConsoleEvent};
 use crate::state::session::SessionState;
 use crate::ui::code_editor::{CodeBuffer, QueuedUserAction};
 use crate::ui::dock::{DockDropEdge, DockLayout, DockNode};
 use crate::ui::framebuffer::{FbInputEvent, FramebufferWindow};
 use crate::ui::items::{ItemEvtMsg, ListTree};
-use crate::ui::serial_console::SerialConsoleWindow;
+use crate::ui::serial_console::{ConsoleTheme, SerialConsoleWindow};
 use crate::ui::types::{LayoutHint, TabLayoutMode, UiEvent};
 use crate::ui::ui_host::{UiBackend, UiHost};
 
@@ -2469,6 +2470,67 @@ fn render_session_contents(
     }
 }
 
+/// A standalone direct serial console (not tied to any UDP session).
+pub struct DirectConsoleEntry {
+    pub worker: DirectSerialWorker,
+    pub window: SerialConsoleWindow,
+    pub open: bool,
+}
+
+impl DirectConsoleEntry {
+    pub fn new(
+        cfg: &crate::config::SerialConsoleConfig,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let worker = DirectSerialWorker::spawn(cfg, on_change);
+        let mut window = SerialConsoleWindow::new(
+            format!("{} ({} @ {})", cfg.name, cfg.device, cfg.baud_rate),
+            0,
+        );
+        window.cr_on_enter = cfg.cr_on_enter;
+        window.theme = match cfg.theme.trim().to_ascii_lowercase().as_str() {
+            "light" => ConsoleTheme::Light,
+            "ocean" => ConsoleTheme::Ocean,
+            _ => ConsoleTheme::Dark,
+        };
+        window.last_status = format!("Connecting to {} @ {}...", cfg.device, cfg.baud_rate);
+        Self {
+            worker,
+            window,
+            open: cfg.open_on_start,
+        }
+    }
+
+    pub fn sync_and_show(&mut self, ctx: &egui::Context) {
+        for evt in self.worker.drain_events() {
+            match evt {
+                SerialConsoleEvent::Connected => {
+                    self.window.on_console_attach(false);
+                    self.window.last_status = format!(
+                        "Connected: {} @ {} (8N1)",
+                        self.worker.device, self.worker.baud_rate
+                    );
+                }
+                SerialConsoleEvent::Disconnected(reason) => {
+                    self.window.on_console_detach(Some(&format!(
+                        "{} (retrying...) [{reason}]",
+                        self.worker.device
+                    )));
+                }
+                SerialConsoleEvent::Rx(bytes) => {
+                    self.window.on_console_rx(&bytes);
+                }
+            }
+        }
+        if self.open {
+            self.window.show_window(ctx, &mut self.open);
+        }
+        for chunk in self.window.drain_tx() {
+            self.worker.send(chunk);
+        }
+    }
+}
+
 pub struct ThinServerApp {
     pub core: Arc<Mutex<ServerCore>>,
     // Stops and joins the network thread when the window closes.
@@ -2476,6 +2538,7 @@ pub struct ThinServerApp {
     pub _choice_groups: HashMap<u16, u32>,
     pub consoles: HashMap<u16, SerialConsoleWindow>,
     pub console_open: HashMap<u16, bool>,
+    pub direct_consoles: Vec<DirectConsoleEntry>,
     pub framebuffers: HashMap<u16, FramebufferWindow>,
     pub fb_open: HashMap<u16, bool>,
     pub dock_states: HashMap<u16, SessionDockState>,
@@ -2685,19 +2748,41 @@ impl eframe::App for ThinServerApp {
         self.fb_open.retain(|sid, _| fb_present.iter().any(|(id, _, _)| id == sid));
         self.dock_states.retain(|sid, _| active_set.contains(sid));
 
-        if !fb_present.is_empty() {
+        if !fb_present.is_empty() || !self.direct_consoles.is_empty() {
             egui::Panel::bottom("fb_quick_bar").show(root_ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Framebuffers:");
-                    for (sid, title, _) in &fb_present {
-                        let open = self.fb_open.entry(*sid).or_insert(false);
-                        let label = format!("{title} (#{sid})");
-                        if ui.selectable_label(*open, label).clicked() {
-                            *open = !*open;
+                    if !self.direct_consoles.is_empty() {
+                        ui.label("Serial:");
+                        for entry in &mut self.direct_consoles {
+                            let state = if entry.worker.connected { "●" } else { "○" };
+                            let label = format!(
+                                "{state} {} ({})",
+                                entry.worker.name, entry.worker.device
+                            );
+                            if ui.selectable_label(entry.open, label).clicked() {
+                                entry.open = !entry.open;
+                            }
+                        }
+                        if !fb_present.is_empty() {
+                            ui.separator();
+                        }
+                    }
+                    if !fb_present.is_empty() {
+                        ui.label("Framebuffers:");
+                        for (sid, title, _) in &fb_present {
+                            let open = self.fb_open.entry(*sid).or_insert(false);
+                            let label = format!("{title} (#{sid})");
+                            if ui.selectable_label(*open, label).clicked() {
+                                *open = !*open;
+                            }
                         }
                     }
                 });
             });
+        }
+
+        for entry in &mut self.direct_consoles {
+            entry.sync_and_show(ctx);
         }
 
         let mut outbound_fb_input: Vec<(u16, SocketAddrV4, FbInputEvent)> = Vec::new();
@@ -2724,7 +2809,7 @@ impl eframe::App for ThinServerApp {
             for (sid, dest, evt) in outbound_fb_input {
                 let seq = core.udp.alloc_seq(sid);
                 let (hdr, payload) = PacketRouter::encode_fb_input(sid, seq, &evt);
-                let _ = core.udp.send_datagram(dest, &hdr, &payload, now_ms);
+                let _ = core.send_datagram(dest, &hdr, &payload, now_ms);
             }
         }
 
@@ -2752,7 +2837,7 @@ impl eframe::App for ThinServerApp {
             for (sid, dest, chunk) in outbound_console_tx {
                 let seq = core.udp.alloc_seq(sid);
                 if let Ok((hdr, payload)) = PacketRouter::encode_console_rx(sid, seq, &chunk) {
-                    let _ = core.udp.send_datagram(dest, &hdr, &payload, now_ms);
+                    let _ = core.send_datagram(dest, &hdr, &payload, now_ms);
                 }
             }
         }

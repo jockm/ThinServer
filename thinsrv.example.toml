@@ -18,6 +18,30 @@ read_only = false
 # project = "my_project"
 # allow = ["read", "commit", "remote"]
 
+# Optional standalone direct serial consoles (8N1, no flow control, auto-reconnect).
+# Runs alongside UDP networking; cannot share a device path with [[serial_links]].
+# [[serial_consoles]]
+# name = "FPGA Console"
+# device = "/dev/ttyUSB0"
+# baud_rate = 115200
+# open_on_start = true
+# cr_on_enter = true
+# theme = "dark" # "light", "dark", or "ocean"
+
+# Optional ThinServer protocol-over-serial links (SLIP + CRC-16/CCITT, 8N1, auto-reconnect).
+# Each link gets a synthetic internal IP (127.127.0.1..=254) and shares the same
+# sandbox, session quota, and optional git policies as network clients.
+# [[serial_links]]
+# name = "Non-Network Board"
+# device = "/dev/ttyUSB1"
+# baud_rate = 115200
+# root_dir = "./thinsrv_root/fpga_board"
+# read_only = false
+# max_sessions = 4
+# [[serial_links.git]]
+# project = "my_project"
+# allow = ["read"]
+
 [[clients]]
 ip = "192.168.1.50"
 root_dir = "./thinsrv_root/pano_g2"

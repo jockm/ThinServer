@@ -255,20 +255,47 @@ impl UdpBridge {
         Ok(())
     }
 
-    pub fn tick_retries(&mut self, now_ms: u64) {
+    pub fn track_pending_ack(
+        &mut self,
+        dest: SocketAddrV4,
+        hdr: &Header,
+        raw: Vec<u8>,
+        now_ms: u64,
+    ) {
+        if (hdr.flags & THINS_FLAG_ACK_REQ) != 0 {
+            self.pending_acks.push_back(PendingAckPacket {
+                dest,
+                session_id: hdr.session_id,
+                seq: hdr.seq,
+                raw,
+                last_sent_ms: now_ms,
+                retries: 0,
+            });
+        }
+    }
+
+    pub fn take_due_retries(&mut self, now_ms: u64) -> Vec<(SocketAddrV4, Vec<u8>)> {
+        let mut due = Vec::new();
         let mut keep = VecDeque::with_capacity(self.pending_acks.len());
         while let Some(mut pkt) = self.pending_acks.pop_front() {
             if now_ms.saturating_sub(pkt.last_sent_ms) >= THINS_RETRY_INTERVAL_MS {
                 if pkt.retries >= THINS_MAX_RETRIES {
                     continue;
                 }
-                let _ = self.socket.send_to(&pkt.raw, SocketAddr::V4(pkt.dest));
+                due.push((pkt.dest, pkt.raw.clone()));
                 pkt.last_sent_ms = now_ms;
                 pkt.retries += 1;
             }
             keep.push_back(pkt);
         }
         self.pending_acks = keep;
+        due
+    }
+
+    pub fn tick_retries(&mut self, now_ms: u64) {
+        for (dest, raw) in self.take_due_retries(now_ms) {
+            let _ = self.socket.send_to(&raw, SocketAddr::V4(dest));
+        }
     }
 
     pub fn discover_servers(

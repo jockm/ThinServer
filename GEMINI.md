@@ -10,6 +10,7 @@
 - Enforce per-IP allowlisting, session quotas, and root-jailed filesystem sandboxing (including unconditional `.git` blocking) in `FsSandbox` / `ClientFsManager`.
 - Framebuffer layer (`THINS_CAP_FB`) uses `0x60..=0x67` (`FB_OPEN`, `FB_OPEN_RESP`, `FB_CLOSE`, `FB_RECT`, `FB_FILL`, `FB_PALETTE`, `FB_FLIP`, `FB_INPUT`).
 - Serial console message notes start at `CONSOLE_ATTACH` (`0x80`), `CONSOLE_DETACH` (`0x81`), `CONSOLE_TX` (`0x82`), and `CONSOLE_RX` (`0x83`).
+- Direct serial consoles (`[[serial_consoles]]`) and protocol-over-serial links (`[[serial_links]]`) live in `src/serial/` using `serialport = "4"`, `8N1` no flow control, auto-reconnect, SLIP + CRC-16/CCITT-FALSE framing, synthetic IPs `127.127.0.1..=254`, and cross-list duplicate-device validation in `ServerConfig::validate_serial()`.
 
 ## Workflow & Verification
 - Read existing files on disk before proposing edits.

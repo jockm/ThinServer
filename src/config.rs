@@ -111,6 +111,56 @@ impl Default for ClientEntryConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
+pub struct SerialConsoleConfig {
+    pub name: String,
+    pub device: String,
+    pub baud_rate: u32,
+    pub open_on_start: bool,
+    pub cr_on_enter: bool,
+    pub theme: String,
+}
+
+impl Default for SerialConsoleConfig {
+    fn default() -> Self {
+        Self {
+            name: "Serial Console".to_string(),
+            device: String::new(),
+            baud_rate: 115_200,
+            open_on_start: true,
+            cr_on_enter: true,
+            theme: "dark".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SerialLinkConfig {
+    pub name: Option<String>,
+    pub device: String,
+    pub baud_rate: u32,
+    pub root_dir: Option<PathBuf>,
+    pub read_only: Option<bool>,
+    pub max_sessions: Option<usize>,
+    pub git: Vec<GitProjectConfig>,
+}
+
+impl Default for SerialLinkConfig {
+    fn default() -> Self {
+        Self {
+            name: None,
+            device: String::new(),
+            baud_rate: 115_200,
+            root_dir: None,
+            read_only: None,
+            max_sessions: None,
+            git: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
 pub struct ServerConfig {
     pub bind_addr: String,
     pub enforce_allowlist: bool,
@@ -127,6 +177,8 @@ pub struct ServerConfig {
     pub start_minimized: bool,
     pub ninep: NinePConfig,
     pub clients: Vec<ClientEntryConfig>,
+    pub serial_consoles: Vec<SerialConsoleConfig>,
+    pub serial_links: Vec<SerialLinkConfig>,
 }
 
 impl Default for ServerConfig {
@@ -153,7 +205,28 @@ impl Default for ServerConfig {
                 max_sessions: None,
                 git: Vec::new(),
             }],
+            serial_consoles: Vec::new(),
+            serial_links: Vec::new(),
         }
+    }
+}
+
+/// Normalizes a serial device path for conflict detection across
+/// `[[serial_consoles]]` and `[[serial_links]]`.
+fn normalize_serial_device(device: &str) -> String {
+    let trimmed = device.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    #[cfg(windows)]
+    {
+        trimmed.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        fs::canonicalize(trimmed)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| trimmed.to_string())
     }
 }
 
@@ -214,7 +287,76 @@ impl ServerConfig {
             cfg.start_minimized = true;
         }
 
+        cfg.validate_serial()?;
+
         Ok(cfg)
+    }
+
+    /// Reserved synthetic IPv4 address for a `[[serial_links]]` entry
+    /// (`127.127.0.1` ..= `127.127.0.254`).
+    pub fn serial_link_ip(index: usize) -> Option<Ipv4Addr> {
+        if index < 254 {
+            Some(Ipv4Addr::new(127, 127, 0, (index + 1) as u8))
+        } else {
+            None
+        }
+    }
+
+    /// Pairs each configured `[[serial_links]]` entry with its synthetic IPv4 address.
+    pub fn serial_link_ips(&self) -> Vec<(Ipv4Addr, &SerialLinkConfig)> {
+        self.serial_links
+            .iter()
+            .enumerate()
+            .filter_map(|(i, link)| Self::serial_link_ip(i).map(|ip| (ip, link)))
+            .collect()
+    }
+
+    /// Validates `[[serial_consoles]]` and `[[serial_links]]` entries and ensures
+    /// no two entries (within or across the two lists) share the same serial device.
+    pub fn validate_serial(&self) -> Result<(), String> {
+        if self.serial_links.len() > 254 {
+            return Err("At most 254 [[serial_links]] entries are supported".to_string());
+        }
+        let mut seen: HashMap<String, String> = HashMap::new();
+
+        for (i, c) in self.serial_consoles.iter().enumerate() {
+            let label = format!("serial_consoles[{i}] ({})", c.name);
+            let dev = c.device.trim();
+            if dev.is_empty() {
+                return Err(format!("{label}: 'device' must not be empty"));
+            }
+            if c.baud_rate == 0 {
+                return Err(format!("{label}: 'baud_rate' must be > 0"));
+            }
+            let key = normalize_serial_device(dev);
+            if let Some(prev) = seen.insert(key, label.clone()) {
+                return Err(format!(
+                    "Serial device '{dev}' is configured more than once ({prev} and {label})"
+                ));
+            }
+        }
+
+        for (i, l) in self.serial_links.iter().enumerate() {
+            let label = match &l.name {
+                Some(n) if !n.is_empty() => format!("serial_links[{i}] ({n})"),
+                _ => format!("serial_links[{i}]"),
+            };
+            let dev = l.device.trim();
+            if dev.is_empty() {
+                return Err(format!("{label}: 'device' must not be empty"));
+            }
+            if l.baud_rate == 0 {
+                return Err(format!("{label}: 'baud_rate' must be > 0"));
+            }
+            let key = normalize_serial_device(dev);
+            if let Some(prev) = seen.insert(key, label.clone()) {
+                return Err(format!(
+                    "Serial device '{dev}' is configured more than once ({prev} and {label})"
+                ));
+            }
+        }
+
+        Ok(())
     }
 
     pub fn advertise_port(&self) -> u16 {
@@ -225,7 +367,11 @@ impl ServerConfig {
     }
 
     pub fn to_policy_config(&self) -> PolicyConfig {
-        let allowed_ips = self.clients.iter().map(|c| c.ip).collect();
+        let mut allowed_ips: std::collections::HashSet<Ipv4Addr> =
+            self.clients.iter().map(|c| c.ip).collect();
+        for (ip, _) in self.serial_link_ips() {
+            allowed_ips.insert(ip);
+        }
         PolicyConfig {
             allowed_ips,
             enforce_allowlist: self.enforce_allowlist,
@@ -250,6 +396,18 @@ impl ServerConfig {
                         .clone()
                         .unwrap_or_else(|| self.default_root_dir.clone()),
                     read_only: c.read_only.unwrap_or(self.default_read_only),
+                },
+            );
+        }
+        for (ip, l) in self.serial_link_ips() {
+            map.insert(
+                ip,
+                ResolvedClientPolicy {
+                    root_dir: l
+                        .root_dir
+                        .clone()
+                        .unwrap_or_else(|| self.default_root_dir.clone()),
+                    read_only: l.read_only.unwrap_or(self.default_read_only),
                 },
             );
         }

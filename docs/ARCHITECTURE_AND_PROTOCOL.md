@@ -190,3 +190,16 @@ Implemented in `src/ui/framebuffer.rs` (`FramebufferState`, `FramebufferWindow`)
 * **`THINS_MSG_FB_PALETTE` (`0x65`, C → S)** — Payload: `start (u16)`, `count (u16)` (`<= 255`), `entries[count]` (`r_g: u16, b_a: u16`).
 * **`THINS_MSG_FB_FLIP` (`0x66`, C → S)** — Optional `frame_no (u32 lo/hi)`; commits pending updates.
 * **`THINS_MSG_FB_INPUT` (`0x67`, S → C)** — Payload: `kind (u16)` (`1` key down, `2` key up, `3` ptr move, `4` ptr down, `5` ptr up, `6` scroll, `7` close), `modifiers (u16)`, `x (u16)`, `y (u16)`, `code (u16)`, `ch (u16)`, `buttons (u16)`, `extra (u16)`.
+
+---
+
+## Serial Transport & Direct Consoles (`src/serial/`)
+
+ThinServer supports two concurrent serial features configured via TOML array-of-tables (`8N1`, no flow control, background auto-reconnect):
+
+* **`[[serial_consoles]]`** — Opens standalone serial ports directly as 80×25 ANSI `SerialConsoleWindow` instances alongside UDP networking (independent of session expiry). Each entry takes `name`, `device`, `baud_rate`, and optional `open_on_start`, `cr_on_enter`, and `theme`.
+* **`[[serial_links]]`** — Runs the unchanged ThinServer v1 packet format over a serial port for non-networked boards/FPGAs using **SLIP (RFC 1055) + CRC-16/CCITT-FALSE** framing:
+  * Frame layout: `[0xC0] + slip_escape(packet || crc16_lo || crc16_hi) + [0xC0]`
+  * CRC-16/CCITT-FALSE: polynomial `0x1021`, init `0xFFFF`, no reflection, no final XOR, stored little-endian.
+  * Each link is assigned a reserved synthetic internal IPv4 address (`127.127.0.1..=254`, port `1`) registered in `PolicyGuard`, `ClientFsManager`, and `GitJobManager`. `ServerCore::send_datagram` and `ServerCore::send_raw` dispatch packets for those synthetic IPs to the corresponding serial link writer thread instead of UDP, preserving identical retry/dedup/sandbox semantics.
+* **Port-conflict validation:** `ServerConfig::validate_serial()` rejects empty device names, zero baud rates, and duplicate device paths within or across `[[serial_consoles]]` and `[[serial_links]]` (canonicalizing symlinks on Unix, case-insensitive on Windows).

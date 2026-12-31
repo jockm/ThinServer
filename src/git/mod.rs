@@ -470,6 +470,54 @@ impl GitJobManager {
                 );
             }
         }
+        for (ip, link) in cfg.serial_link_ips() {
+            if link.git.is_empty() {
+                continue;
+            }
+            let root = link
+                .root_dir
+                .as_deref()
+                .unwrap_or(&cfg.default_root_dir);
+            for g in &link.git {
+                let Ok(project_dir) = validate_project_path(root, &g.project) else {
+                    eprintln!(
+                        "thinsrv: ignoring git grant for serial link {} ({}) project {:?}: invalid path",
+                        ip, link.device, g.project
+                    );
+                    continue;
+                };
+                if !has_git_dir(&project_dir) {
+                    eprintln!(
+                        "thinsrv: ignoring git grant for serial link {} ({}) project {:?}: missing .git at {}",
+                        ip,
+                        link.device,
+                        g.project,
+                        project_dir.display()
+                    );
+                    continue;
+                }
+                let mut allow_read = false;
+                let mut allow_commit = false;
+                let mut allow_remote = false;
+                for p in &g.allow {
+                    match GitPermission::from_name(p) {
+                        Some(GitPermission::Read) => allow_read = true,
+                        Some(GitPermission::Commit) => allow_commit = true,
+                        Some(GitPermission::Remote) => allow_remote = true,
+                        None => {}
+                    }
+                }
+                mgr.grants.entry(ip).or_default().insert(
+                    g.project.clone(),
+                    ClientGitGrant {
+                        project_dir,
+                        allow_read,
+                        allow_commit,
+                        allow_remote,
+                    },
+                );
+            }
+        }
         mgr
     }
 

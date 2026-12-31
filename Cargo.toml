@@ -9,4 +9,5 @@ license = "MIT"
 eframe = "0.38"
 egui_dock = { version = "0.23", default-features = false }
 serde = { version = "1", features = ["derive"] }
+serialport = "4"
 toml = "0.8"

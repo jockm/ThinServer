@@ -6,5 +6,6 @@ pub mod net;
 pub mod ninep;
 pub mod policy;
 pub mod proto;
+pub mod serial;
 pub mod state;
 pub mod ui;

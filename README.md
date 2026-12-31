@@ -21,6 +21,7 @@ A lightweight, policy-enforced **UDP File and Display-List UI Server** written i
 - `src/fs/` — Root-jailed file I/O, `.git` blocking, and paginated directory listing (`sandbox.rs`).
 - `src/git/` — Opt-in, hardened host-side git job runner (`mod.rs`).
 - `src/net/` — UDP socket bridge, duplicate suppression with cached replies, `ACK`/retry queue, async network proxy (`proxy.rs`), and the receiver used by the network thread (`udp.rs`).
+- `src/serial/` — Low-overhead SLIP + CRC-16/CCITT framing (`framing.rs`), standalone auto-reconnecting direct serial consoles (`console.rs`), and protocol-over-serial links mapped to synthetic internal IPs (`link.rs`).
 - `src/ui/` — Toolkit-agnostic UI types (`types.rs`), renderer bridge (`ui_host.rs`), code editor buffer/sync (`code_editor.rs`), dock layout tree (`dock.rs`), list/menu/shortcut state (`items.rs`), serial console (`serial_console.rs`), and framebuffer layer (`framebuffer.rs`).
 - `src/core/` — Packet router and `UI_EVT` serializer (`router.rs`); the shared server state and the network thread that serves datagrams as they arrive (`server.rs`).
 - `src/main.rs` — Server entry point and window (`egui` + `egui_dock`): starts the network thread, draws sessions, and sends their UI events.
