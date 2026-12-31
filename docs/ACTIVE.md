@@ -5,6 +5,12 @@
 **Source Proposals:** Particle `Documentation/Proposals/InProgress/{ThinServerWindowLayout.md,ThinServerForParticleBuilder.md,ThinServerFixesForParticleBuilder.md,ThinServerWindowForParticleBuilder.md,ThinServerSessionsForParticleBuilder.md,ThinServerSelectingForParticleBuilder.md}`
 
 ## Recent Completed Work
+- **Advanced UI Mode (`THINS_CAP_UI_ADVANCED`, bit 13, `0x36..=0x39`):**
+  - Opt-in per session via `THINS_SESS_FLAG_UI_ADVANCED` (`1 << 2`); legacy v1/0.2.0 clients remain unchanged.
+  - Multi-part `DISPLAY_SET` / `ADV_DISPLAY_SET` via `THINS_FLAG_MORE` (atomic commit, up to 256 elements / 16 KiB per tab), chunked text updates up to 1,024 bytes, 32-event queue with consecutive `CHANGE` coalescing and `dropped_events: u32` reported in `THINS_MSG_UI_EVT_EXT` (`0x39`).
+  - Separate extended 30-byte `AdvElementRecord` with 32-bit `val`, `min_v`, `max_v`, `step` (signed via `THINS_ELEM_FLAG_SIGNED = 1 << 5`), `THINS_ELEM_FLAG_PASSWORD = 1 << 4`, and explicit error codes `THINS_ERR_UNKNOWN_ELEM = 18`, `THINS_ERR_BAD_TAB = 19`, `THINS_ERR_UNKNOWN_TYPE = 20`, `THINS_ERR_INVALID_FLAGS = 21`.
+  - Step C controls (`THINS_TYPE_TEXTAREA = 13`, `DROPDOWN = 14`, `TABLE = 15`, `STEPPER = 16`, `CHECKBOX = 17`, `SPACER = 18`, `SCROLL = 19`, `TOOLTIP = 20`) plus element-level context menu hooks via `THINS_MSG_MENU_SET` / `THINS_MSG_ITEM_EVT`.
+  - Added `tests/advanced_ui.rs` (5 tests).
 - **Direct Serial Consoles & Protocol-Over-Serial (`src/serial/`):**
   - Added `serialport = "4"` dependency and `[[serial_consoles]]` / `[[serial_links]]` TOML array-of-tables configuration in `src/config.rs` with cross-feature duplicate-device validation (including symlink canonicalization on Unix and case-insensitive matching on Windows).
   - Implemented low-overhead SLIP (RFC 1055) + CRC-16/CCITT-FALSE framing (`src/serial/framing.rs`) for pin-constrained/FPGA serial links without altering the inner ThinServer v1 packet format.

@@ -125,6 +125,11 @@ Capabilities advertised in `SERVER_HELLO_RESP` and `SESSION_OPEN_RESP`:
 * **`THINS_MSG_LIST_REMOVE` (`0x2F`, Client → Server)** — Payload: `tab_id (u16)`, `elem_id (u16)`, `count (u16)`, `reserved (u16)`, `row_ids[count] (u32[] lo/hi)` (removes each subtree).
 * **`THINS_MSG_UI_EVT` (`0x30`, Server → Client)** — Server-to-owner UI event (`CLICK=1`, `CHANGE=2`, `SUBMIT=3`, `TAB_SELECT=4`, `WINDOW_CLOSE=5`, `TAB_CLOSE=6`, `KEY=7`).
 * **`THINS_MSG_ITEM_EVT` (`0x34`, Server → Client, `ACK_REQ`)** — Payload: `tab_id (u16)`, `elem_id (u16)`, `kind (u16)` (`1` menu chosen, `2` row selected, `3` row opened, `4` row expanded, `5` row collapsed, `6` editor margin click), `entry_id (u16)`, `item (u32 lo/hi)` (row id, cursor offset for editor text menu, or **0-based line index** for margin click/margin menu).
+* **Advanced UI (`0x36..=0x39`, `THINS_CAP_UI_ADVANCED = 1 << 13`, opt-in via `THINS_SESS_FLAG_UI_ADVANCED = 1 << 2`):**
+  * **`THINS_MSG_ADV_DISPLAY_SET` (`0x36`)** / **`THINS_MSG_ADV_ELEM_UPSERT` (`0x37`)** — Extended 30-byte fixed element header (`elem_id`, `elem_type`, `elem_flags`, `layout_hint`, `val: u32`, `min_v: u32`, `max_v: u32`, `step: u32`, `aux0`, `aux1`, `text_len`, `text[align2]`). Supports `THINS_FLAG_MORE` multi-part staging (up to 256 elements / 16 KiB committed atomically). Legacy 18-byte `ElementRecord` is unchanged.
+  * **`THINS_MSG_ADV_ELEM_UPDATE` (`0x38`)** — Extended update supporting `THINS_ELEM_UPD_RANGE` (`1 << 6`) and chunked text updates (`text_offset`, `text_total`, `THINS_FLAG_MORE`) up to 1,024 bytes.
+  * **`THINS_MSG_UI_EVT_EXT` (`0x39`, Server → Client)** — Same as `UI_EVT` plus `dropped_events (u32 lo/hi)` for Advanced UI sessions (32-event queue with consecutive `CHANGE` coalescing per `(tab_id, elem_id)`).
+  * **New types & flags:** `THINS_TYPE_TEXTAREA` (13), `DROPDOWN` (14), `TABLE` (15), `STEPPER` (16), `CHECKBOX` (17), `SPACER` (18), `SCROLL` (19), `TOOLTIP` (20); `THINS_ELEM_FLAG_PASSWORD` (`1 << 4`), `THINS_ELEM_FLAG_SIGNED` (`1 << 5`); error codes `THINS_ERR_UNKNOWN_ELEM` (18), `THINS_ERR_BAD_TAB` (19), `THINS_ERR_UNKNOWN_TYPE` (20), `THINS_ERR_INVALID_FLAGS` (21). Element context menus reuse `THINS_MSG_MENU_SET` (`0x2D`) and `THINS_MSG_ITEM_EVT` (`0x34`).
 
 ### 3.6 File & Time Operations (`0x40..0x5F`)
 

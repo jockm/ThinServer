@@ -173,6 +173,22 @@ pub const THINS_CAP_DOCK: u16 = 1 << 9;
 pub const THINS_CAP_ITEMS: u16 = 1 << 10;
 pub const THINS_CAP_GIT: u16 = 1 << 11;
 pub const THINS_CAP_FB: u16 = 1 << 12;
+pub const THINS_CAP_UI_ADVANCED: u16 = 1 << 13;
+
+// Advanced UI message types (0x36..=0x39, THINS_CAP_UI_ADVANCED)
+pub const THINS_MSG_ADV_DISPLAY_SET: u8 = 0x36;
+pub const THINS_MSG_ADV_ELEM_UPSERT: u8 = 0x37;
+pub const THINS_MSG_ADV_ELEM_UPDATE: u8 = 0x38;
+pub const THINS_MSG_UI_EVT_EXT: u8 = 0x39;
+
+// Advanced UI limits (active only when THINS_SESS_FLAG_UI_ADVANCED is set)
+pub const THINS_ADV_MAX_ELEMS_PER_TAB: usize = 256;
+pub const THINS_ADV_MAX_DISPLAY_BYTES: usize = 16 * 1024;
+pub const THINS_ADV_MAX_TEXT_BYTES: usize = 1024;
+pub const THINS_ADV_MAX_EVENT_QUEUE: usize = 32;
+pub const THINS_ADV_ELEM_FIXED_BYTES: usize = 30;
+pub const THINS_LEGACY_MAX_EVENT_QUEUE: usize = 4;
+pub const THINS_LEGACY_MAX_DISPLAY_BYTES: usize = 1024;
 
 // Code editor messages (0x25..=0x28 C->S, 0x31/0x35 S->C)
 pub const THINS_MSG_CODE_LOAD: u8 = 0x25;
@@ -233,6 +249,14 @@ pub const THINS_TYPE_GROUP: u16 = 9;
 pub const THINS_TYPE_LOG: u16 = 10;
 pub const THINS_TYPE_CODE: u16 = 11;
 pub const THINS_TYPE_LIST: u16 = 12;
+pub const THINS_TYPE_TEXTAREA: u16 = 13;
+pub const THINS_TYPE_DROPDOWN: u16 = 14;
+pub const THINS_TYPE_TABLE: u16 = 15;
+pub const THINS_TYPE_STEPPER: u16 = 16;
+pub const THINS_TYPE_CHECKBOX: u16 = 17;
+pub const THINS_TYPE_SPACER: u16 = 18;
+pub const THINS_TYPE_SCROLL: u16 = 19;
+pub const THINS_TYPE_TOOLTIP: u16 = 20;
 
 // Log operations (aux0 on THINS_TYPE_LOG)
 pub const THINS_LOG_SET: u16 = 0;
@@ -244,6 +268,8 @@ pub const THINS_ELEM_FLAG_DISABLED: u16 = 1 << 0;
 pub const THINS_ELEM_FLAG_HIDDEN: u16 = 1 << 1;
 pub const THINS_ELEM_FLAG_READONLY: u16 = 1 << 2;
 pub const THINS_ELEM_FLAG_HIGHLIGHT: u16 = 1 << 3;
+pub const THINS_ELEM_FLAG_PASSWORD: u16 = 1 << 4;
+pub const THINS_ELEM_FLAG_SIGNED: u16 = 1 << 5;
 
 // UI element update mask bits
 pub const THINS_ELEM_UPD_TEXT: u16 = 1 << 0;
@@ -252,6 +278,7 @@ pub const THINS_ELEM_UPD_FLAGS: u16 = 1 << 2;
 pub const THINS_ELEM_UPD_AUX: u16 = 1 << 3;
 pub const THINS_ELEM_UPD_TOOLTIP: u16 = 1 << 4;
 pub const THINS_ELEM_UPD_ALT_TEXT: u16 = 1 << 5;
+pub const THINS_ELEM_UPD_RANGE: u16 = 1 << 6;
 
 // Toolkit-agnostic layout hints (u16)
 pub const THINS_HINT_AUTO: u16 = 0;
@@ -267,6 +294,7 @@ pub const THINS_LAYOUT_ROWS: u16 = 2;
 // Session & tab flags
 pub const THINS_SESS_FLAG_ALLOW_TAKEOVER: u16 = 1 << 0;
 pub const THINS_SESS_FLAG_FILL: u16 = 1 << 1;
+pub const THINS_SESS_FLAG_UI_ADVANCED: u16 = 1 << 2;
 pub const THINS_TAB_FLAG_SELECT_NOW: u16 = 1 << 0;
 pub const THINS_TAB_FLAG_CLEAR_EXISTING: u16 = 1 << 1;
 
@@ -331,3 +359,7 @@ pub const THINS_ERR_NOT_EMPTY: u16 = 14;
 pub const THINS_ERR_IN_USE: u16 = 15;
 pub const THINS_ERR_WRONG_TYPE: u16 = 16;
 pub const THINS_ERR_CONFLICT: u16 = 17;
+pub const THINS_ERR_UNKNOWN_ELEM: u16 = 18;
+pub const THINS_ERR_BAD_TAB: u16 = 19;
+pub const THINS_ERR_UNKNOWN_TYPE: u16 = 20;
+pub const THINS_ERR_INVALID_FLAGS: u16 = 21;

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::proto::codec::ElementRecord;
+use crate::proto::codec::{AdvElementRecord, ElementRecord};
 use crate::proto::constants::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +18,14 @@ pub enum ElementKind {
     Log,
     Code,
     List,
+    TextArea,
+    Dropdown,
+    Table,
+    Stepper,
+    Checkbox,
+    Spacer,
+    Scroll,
+    Tooltip,
 }
 
 impl ElementKind {
@@ -36,8 +44,20 @@ impl ElementKind {
             THINS_TYPE_LOG => Ok(Self::Log),
             THINS_TYPE_CODE => Ok(Self::Code),
             THINS_TYPE_LIST => Ok(Self::List),
+            THINS_TYPE_TEXTAREA => Ok(Self::TextArea),
+            THINS_TYPE_DROPDOWN => Ok(Self::Dropdown),
+            THINS_TYPE_TABLE => Ok(Self::Table),
+            THINS_TYPE_STEPPER => Ok(Self::Stepper),
+            THINS_TYPE_CHECKBOX => Ok(Self::Checkbox),
+            THINS_TYPE_SPACER => Ok(Self::Spacer),
+            THINS_TYPE_SCROLL => Ok(Self::Scroll),
+            THINS_TYPE_TOOLTIP => Ok(Self::Tooltip),
             _ => Err(THINS_ERR_BAD_PACKET),
         }
+    }
+
+    pub fn from_u16_adv(v: u16) -> Result<Self, u16> {
+        Self::from_u16(v).map_err(|_| THINS_ERR_UNKNOWN_TYPE)
     }
 
     pub fn to_u16(self) -> u16 {
@@ -55,6 +75,14 @@ impl ElementKind {
             Self::Log => THINS_TYPE_LOG,
             Self::Code => THINS_TYPE_CODE,
             Self::List => THINS_TYPE_LIST,
+            Self::TextArea => THINS_TYPE_TEXTAREA,
+            Self::Dropdown => THINS_TYPE_DROPDOWN,
+            Self::Table => THINS_TYPE_TABLE,
+            Self::Stepper => THINS_TYPE_STEPPER,
+            Self::Checkbox => THINS_TYPE_CHECKBOX,
+            Self::Spacer => THINS_TYPE_SPACER,
+            Self::Scroll => THINS_TYPE_SCROLL,
+            Self::Tooltip => THINS_TYPE_TOOLTIP,
         }
     }
 }
@@ -102,11 +130,34 @@ pub struct UiElement {
     pub flags: u16,
     pub layout_hint: LayoutHint,
     pub val: u32,
+    pub min_v: u32,
+    pub max_v: u32,
+    pub step: u32,
+    pub has_ext_range: bool,
     pub aux0: u16,
     pub aux1: u16,
     pub text: String,
     pub tooltip: String,
     pub alt_text: String,
+}
+
+const KNOWN_ELEM_FLAGS_MASK: u16 = THINS_ELEM_FLAG_DISABLED
+    | THINS_ELEM_FLAG_HIDDEN
+    | THINS_ELEM_FLAG_READONLY
+    | THINS_ELEM_FLAG_HIGHLIGHT
+    | THINS_ELEM_FLAG_PASSWORD
+    | THINS_ELEM_FLAG_SIGNED;
+
+pub fn validate_adv_elem_flags(kind: ElementKind, flags: u16) -> Result<(), u16> {
+    if (flags & !KNOWN_ELEM_FLAGS_MASK) != 0 {
+        return Err(THINS_ERR_INVALID_FLAGS);
+    }
+    if (flags & THINS_ELEM_FLAG_PASSWORD) != 0
+        && !matches!(kind, ElementKind::Input | ElementKind::TextArea)
+    {
+        return Err(THINS_ERR_INVALID_FLAGS);
+    }
+    Ok(())
 }
 
 impl UiElement {
@@ -121,6 +172,34 @@ impl UiElement {
             flags: rec.elem_flags,
             layout_hint: LayoutHint::from_u16(rec.layout_hint),
             val: rec.val,
+            min_v: rec.aux0 as u32,
+            max_v: rec.aux1 as u32,
+            step: 1,
+            has_ext_range: false,
+            aux0: rec.aux0,
+            aux1: rec.aux1,
+            text: rec.text,
+            tooltip: String::new(),
+            alt_text: String::new(),
+        })
+    }
+
+    pub fn from_adv_record(rec: AdvElementRecord) -> Result<Self, u16> {
+        let kind = ElementKind::from_u16_adv(rec.elem_type)?;
+        if kind == ElementKind::None {
+            return Err(THINS_ERR_UNKNOWN_TYPE);
+        }
+        validate_adv_elem_flags(kind, rec.elem_flags)?;
+        Ok(Self {
+            elem_id: rec.elem_id,
+            kind,
+            flags: rec.elem_flags,
+            layout_hint: LayoutHint::from_u16(rec.layout_hint),
+            val: rec.val,
+            min_v: rec.min_v,
+            max_v: rec.max_v,
+            step: rec.step.max(1),
+            has_ext_range: true,
             aux0: rec.aux0,
             aux1: rec.aux1,
             text: rec.text,
@@ -143,6 +222,14 @@ impl UiElement {
 
     pub fn is_highlight(&self) -> bool {
         (self.flags & THINS_ELEM_FLAG_HIGHLIGHT) != 0
+    }
+
+    pub fn is_password(&self) -> bool {
+        (self.flags & THINS_ELEM_FLAG_PASSWORD) != 0
+    }
+
+    pub fn is_signed(&self) -> bool {
+        (self.flags & THINS_ELEM_FLAG_SIGNED) != 0
     }
 }
 

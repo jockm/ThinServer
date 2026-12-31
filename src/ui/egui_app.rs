@@ -580,6 +580,7 @@ pub struct EguiBackendAdapter<'a> {
     last_rect: Option<egui::Rect>,
     readonly: bool,
     highlight: bool,
+    password: bool,
     server_now_ms: u64,
     last_code_vis_lines: u16,
     menus: Option<&'a crate::ui::items::MenuStore>,
@@ -601,6 +602,7 @@ impl<'a> EguiBackendAdapter<'a> {
             last_rect: None,
             readonly: false,
             highlight: false,
+            password: false,
             server_now_ms,
             last_code_vis_lines: 0,
             menus,
@@ -816,8 +818,11 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
         disabled: bool,
     ) -> (bool, bool) {
         let ro = self.readonly;
+        let pw = self.password;
         self.add_widget(|ui| {
-            let edit = egui::TextEdit::singleline(text).interactive(!ro);
+            let edit = egui::TextEdit::singleline(text)
+                .interactive(!ro)
+                .password(pw);
             let resp = ui.add_enabled(!disabled, edit);
             if text.len() > max_len as usize {
                 text.truncate(max_len as usize);
@@ -895,6 +900,292 @@ impl<'a> UiBackend for EguiBackendAdapter<'a> {
     fn set_element_style(&mut self, readonly: bool, highlight: bool) {
         self.readonly = readonly;
         self.highlight = highlight;
+    }
+
+    fn set_element_password(&mut self, password: bool) {
+        self.password = password;
+    }
+
+    fn draw_slider_u32(
+        &mut self,
+        _elem_id: u16,
+        text: &str,
+        val: u32,
+        min_v: u32,
+        max_v: u32,
+        signed: bool,
+        disabled: bool,
+    ) -> Option<u32> {
+        let text = text.to_owned();
+        self.add_widget(|ui| {
+            if signed {
+                let lo = (min_v as i32).min(max_v as i32);
+                let hi = (min_v as i32).max(max_v as i32);
+                let mut v = (val as i32).clamp(lo, hi);
+                let resp = ui.add_enabled(!disabled, egui::Slider::new(&mut v, lo..=hi).text(text));
+                (if resp.changed() { Some(v as u32) } else { None }, resp.rect)
+            } else {
+                let lo = min_v.min(max_v);
+                let hi = min_v.max(max_v);
+                let mut v = val.clamp(lo, hi);
+                let resp = ui.add_enabled(!disabled, egui::Slider::new(&mut v, lo..=hi).text(text));
+                (if resp.changed() { Some(v) } else { None }, resp.rect)
+            }
+        })
+    }
+
+    fn draw_textarea(
+        &mut self,
+        _elem_id: u16,
+        text: &mut String,
+        rows: u16,
+        max_len: u16,
+        disabled: bool,
+    ) -> (bool, bool) {
+        let ro = self.readonly;
+        let pw = self.password;
+        self.add_widget(|ui| {
+            let edit = egui::TextEdit::multiline(text)
+                .desired_rows(rows.max(2) as usize)
+                .interactive(!ro)
+                .password(pw);
+            let resp = ui.add_enabled(!disabled, edit);
+            if text.len() > max_len as usize {
+                text.truncate(max_len as usize);
+            }
+            let submitted = resp.has_focus()
+                && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+            ((resp.changed(), submitted), resp.rect)
+        })
+    }
+
+    fn draw_dropdown(
+        &mut self,
+        elem_id: u16,
+        options: &[&str],
+        selected: u32,
+        disabled: bool,
+    ) -> Option<u32> {
+        let selected_text = options
+            .get(selected as usize)
+            .copied()
+            .unwrap_or("")
+            .to_owned();
+        let owned_opts: Vec<String> = options.iter().map(|s| (*s).to_owned()).collect();
+        self.add_widget(|ui| {
+            let mut next = None;
+            let resp = ui
+                .add_enabled_ui(!disabled, |ui| {
+                    egui::ComboBox::from_id_salt(("adv_dropdown", elem_id))
+                        .selected_text(selected_text)
+                        .show_ui(ui, |ui| {
+                            for (i, opt) in owned_opts.iter().enumerate() {
+                                let is_sel = i as u32 == selected;
+                                if ui.selectable_label(is_sel, opt).clicked() && !is_sel {
+                                    next = Some(i as u32);
+                                }
+                            }
+                        })
+                        .response
+                })
+                .inner;
+            (next, resp.rect)
+        })
+    }
+
+    fn draw_table(
+        &mut self,
+        elem_id: u16,
+        headers: &[&str],
+        rows: &[Vec<&str>],
+        selected_row: Option<usize>,
+        disabled: bool,
+    ) -> (Option<usize>, Option<usize>) {
+        let owned_headers: Vec<String> = headers.iter().map(|s| (*s).to_owned()).collect();
+        let owned_rows: Vec<Vec<String>> = rows
+            .iter()
+            .map(|r| r.iter().map(|c| (*c).to_owned()).collect())
+            .collect();
+        self.add_widget(|ui| {
+            let mut clicked = None;
+            let mut activated = None;
+            let out = egui::ScrollArea::vertical()
+                .id_salt(("adv_table", elem_id))
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    egui::Grid::new(("adv_table_grid", elem_id))
+                        .striped(true)
+                        .show(ui, |ui| {
+                            if !owned_headers.is_empty() {
+                                for h in &owned_headers {
+                                    ui.strong(h);
+                                }
+                                ui.end_row();
+                            }
+                            for (r_idx, row) in owned_rows.iter().enumerate() {
+                                let is_sel = selected_row == Some(r_idx);
+                                for (c_idx, cell) in row.iter().enumerate() {
+                                    let resp = ui.add_enabled(
+                                        !disabled,
+                                        egui::Button::selectable(is_sel, cell),
+                                    );
+                                    if c_idx == 0 || resp.clicked() || resp.double_clicked() {
+                                        if resp.clicked() {
+                                            clicked = Some(r_idx);
+                                        }
+                                        if resp.double_clicked() {
+                                            activated = Some(r_idx);
+                                        }
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            ((clicked, activated), out.inner_rect)
+        })
+    }
+
+    fn draw_stepper(
+        &mut self,
+        _elem_id: u16,
+        text: &str,
+        val: u32,
+        min_v: u32,
+        max_v: u32,
+        step: u32,
+        signed: bool,
+        disabled: bool,
+    ) -> Option<u32> {
+        let label = text.to_owned();
+        let step_u = step.max(1);
+        self.add_widget(|ui| {
+            let mut next = None;
+            let resp = ui
+                .horizontal(|ui| {
+                    if !label.is_empty() {
+                        ui.label(&label);
+                    }
+                    if signed {
+                        let lo = (min_v as i32).min(max_v as i32);
+                        let hi = (min_v as i32).max(max_v as i32);
+                        let mut v = (val as i32).clamp(lo, hi);
+                        if ui.add_enabled(!disabled, egui::Button::new("-")).clicked() {
+                            v = v.saturating_sub(step_u as i32).clamp(lo, hi);
+                            next = Some(v as u32);
+                        }
+                        if ui
+                            .add_enabled(
+                                !disabled,
+                                egui::DragValue::new(&mut v)
+                                    .range(lo..=hi)
+                                    .speed(step_u as f64),
+                            )
+                            .changed()
+                        {
+                            next = Some(v as u32);
+                        }
+                        if ui.add_enabled(!disabled, egui::Button::new("+")).clicked() {
+                            v = v.saturating_add(step_u as i32).clamp(lo, hi);
+                            next = Some(v as u32);
+                        }
+                    } else {
+                        let lo = min_v.min(max_v);
+                        let hi = min_v.max(max_v);
+                        let mut v = val.clamp(lo, hi);
+                        if ui.add_enabled(!disabled, egui::Button::new("-")).clicked() {
+                            v = v.saturating_sub(step_u).clamp(lo, hi);
+                            next = Some(v);
+                        }
+                        if ui
+                            .add_enabled(
+                                !disabled,
+                                egui::DragValue::new(&mut v)
+                                    .range(lo..=hi)
+                                    .speed(step_u as f64),
+                            )
+                            .changed()
+                        {
+                            next = Some(v);
+                        }
+                        if ui.add_enabled(!disabled, egui::Button::new("+")).clicked() {
+                            v = v.saturating_add(step_u).clamp(lo, hi);
+                            next = Some(v);
+                        }
+                    }
+                })
+                .response;
+            (next, resp.rect)
+        })
+    }
+
+    fn draw_checkbox(
+        &mut self,
+        _elem_id: u16,
+        text: &str,
+        checked: bool,
+        disabled: bool,
+    ) -> Option<bool> {
+        let rt = self.styled_text(text);
+        self.add_widget(|ui| {
+            let mut val = checked;
+            let resp = ui.add_enabled(!disabled, egui::Checkbox::new(&mut val, rt));
+            (if resp.changed() { Some(val) } else { None }, resp.rect)
+        })
+    }
+
+    fn draw_spacer(&mut self, px: u16) {
+        let space = if px == 0 { 8.0 } else { px as f32 };
+        self.add_widget(|ui| {
+            ui.add_space(space);
+            ((), ui.min_rect())
+        });
+    }
+
+    fn draw_tooltip(&mut self, text: &str) {
+        let rt = self.styled_text(text);
+        let tip = text.to_owned();
+        self.add_widget(|ui| {
+            let resp = ui.label(rt);
+            let rect = resp.rect;
+            let _ = resp.on_hover_text(tip);
+            ((), rect)
+        });
+    }
+
+    fn apply_elem_context_menu(
+        &mut self,
+        tab_id: u16,
+        elem_id: u16,
+        entries: &[crate::ui::items::MenuEntry],
+    ) -> Option<u16> {
+        let rect = self.last_rect?;
+        let mut chosen = None;
+        let ui = self.current_ui();
+        let resp = ui.interact(
+            rect,
+            ui.make_persistent_id(("adv_ctx_menu", tab_id, elem_id)),
+            egui::Sense::click(),
+        );
+        resp.context_menu(|ui| {
+            for e in entries {
+                if (e.flags & 4) != 0 {
+                    ui.separator();
+                }
+                let grey = (e.flags & 1) != 0;
+                let ticked = (e.flags & 2) != 0;
+                let label = if ticked {
+                    format!("✓ {}", e.text)
+                } else {
+                    e.text.clone()
+                };
+                if ui.add_enabled(!grey, egui::Button::new(label)).clicked() {
+                    chosen = Some(e.entry_id);
+                    ui.close();
+                }
+            }
+        });
+        chosen
     }
 
     fn now_ms(&self) -> u64 {

@@ -140,10 +140,10 @@ Run headless tests with ThinServer's recording `UiBackend` (no display required)
 
 ---
 
-## 9. Open Decisions for Implementation
+## 9. Decisions & Status (Implemented)
 
-1. Exact bit for `THINS_CAP_UI_ADVANCED` (coordinate with any planned `THINS_CAP_AUTH` bit).
-2. Large display-list transport: **multi-part `DISPLAY_SET`** (offset/total/batch fields) vs. **streamed `ELEM_UPSERT`** with an explicit commit message.
-3. 32-bit numeric encoding: extended element record format under `THINS_CAP_UI_ADVANCED` vs. separate extended message types so legacy records never change size.
-4. Event coalescing: coalesce `CHANGE` events per `elem_id` only, and whether to expose a dropped-event counter.
-5. Milestone split: which controls from Step C ship first vs. in a follow-up.
+1. **`THINS_CAP_UI_ADVANCED`:** `1 << 13` (next free bit after `THINS_CAP_FB = 1 << 12`; leaves `1 << 14` for `THINS_CAP_AUTH` and `1 << 15` spare). Opt-in per session via `THINS_SESS_FLAG_UI_ADVANCED = 1 << 2`.
+2. **Large display-list transport:** Multi-part `DISPLAY_SET` / `ADV_DISPLAY_SET` using `THINS_FLAG_MORE`, staging chunks and committing atomically on the final packet (<= 256 elements / 16 KiB).
+3. **32-bit numeric encoding:** Separate extended message/record types (`0x36..=0x39`: `ADV_DISPLAY_SET`, `ADV_ELEM_UPSERT`, `ADV_ELEM_UPDATE`, `UI_EVT_EXT`), leaving the legacy 18-byte `ElementRecord` untouched.
+4. **Event coalescing:** Coalesce consecutive `CHANGE` events per `(tab_id, elem_id)` in a 32-event queue (preferring to evict `CHANGE` before discrete events), and expose `dropped_events: u32` in `THINS_MSG_UI_EVT_EXT` (`0x39`).
+5. **Scope shipped:** Steps A, B, and C implemented together (including context menus via `THINS_MSG_MENU_SET` / `THINS_MSG_ITEM_EVT` on elements). Step D remains optional for a later iteration.

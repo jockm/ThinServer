@@ -366,7 +366,17 @@ impl ServerCore {
         let now_ms = self.now_ms();
         for (owner_ip, reply_port, evt) in events {
             let seq = self.udp.alloc_seq(evt.session_id);
-            if let Ok((hdr, payload)) = PacketRouter::encode_ui_event(seq, &evt) {
+            let adv_dropped = self
+                .sessions
+                .sessions
+                .get(&evt.session_id)
+                .filter(|s| s.ui_advanced)
+                .map(|s| s.dropped_events);
+            let encoded = match adv_dropped {
+                Some(dropped) => PacketRouter::encode_ui_event_ext(seq, &evt, dropped),
+                None => PacketRouter::encode_ui_event(seq, &evt),
+            };
+            if let Ok((hdr, payload)) = encoded {
                 let dest = SocketAddrV4::new(owner_ip, reply_port);
                 let _ = self.send_datagram(dest, &hdr, &payload, now_ms);
             }

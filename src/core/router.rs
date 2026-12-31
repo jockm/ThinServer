@@ -7,7 +7,8 @@ use crate::git::GitJobManager;
 use crate::net::proxy::{NetProxyManager, THINS_NET_MAX_IO_BYTES};
 use crate::policy::guard::PolicyGuard;
 use crate::proto::codec::{
-    decode_element_record, encode_element_record, encode_server_hello_resp, encode_time_get_resp,
+    decode_adv_element_record, decode_element_record, encode_adv_element_record,
+    encode_element_record, encode_server_hello_resp, encode_time_get_resp, AdvElementRecord,
     Cursor, ElementRecord, Header, ServerHelloResp, TimeGetResp, Writer,
 };
 use crate::proto::constants::*;
@@ -31,6 +32,7 @@ pub fn advertised_capabilities() -> u16 {
         | THINS_CAP_DOCK
         | THINS_CAP_ITEMS
         | THINS_CAP_FB
+        | THINS_CAP_UI_ADVANCED
 }
 
 pub struct OutboundPacket {
@@ -475,11 +477,142 @@ impl<'a> PacketRouter<'a> {
                 if elem_count > THINS_MAX_ELEMS_PER_MSG {
                     return Err(THINS_ERR_QUOTA_EXCEEDED);
                 }
-                let mut records = Vec::with_capacity(elem_count);
-                for _ in 0..elem_count {
-                    records.push(decode_element_record(&mut c)?);
+                let has_more = (hdr.flags & THINS_FLAG_MORE) != 0;
+                if sess.ui_advanced && (has_more || sess.staged_display.is_some()) {
+                    let mut parsed = Vec::with_capacity(elem_count);
+                    for _ in 0..elem_count {
+                        let rec = decode_element_record(&mut c)?;
+                        let kind_res = crate::ui::types::UiElement::from_record(rec)
+                            .map_err(|e| if e == THINS_ERR_BAD_PACKET { THINS_ERR_UNKNOWN_TYPE } else { e });
+                        let elem = match kind_res {
+                            Ok(e) => e,
+                            Err(e) => {
+                                sess.staged_display = None;
+                                return Err(e);
+                            }
+                        };
+                        parsed.push((elem.elem_id, elem));
+                    }
+                    sess.stage_and_maybe_commit_display(
+                        tab_id,
+                        layout_mode,
+                        layout_arg0,
+                        parsed,
+                        payload.len(),
+                        has_more,
+                    )?;
+                } else {
+                    let mut records = Vec::with_capacity(elem_count);
+                    for _ in 0..elem_count {
+                        records.push(decode_element_record(&mut c)?);
+                    }
+                    sess.set_display_list(self.policy, tab_id, layout_mode, layout_arg0, records)?;
                 }
-                sess.set_display_list(self.policy, tab_id, layout_mode, layout_arg0, records)?;
+                Ok(None)
+            }
+
+            THINS_MSG_ADV_DISPLAY_SET => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                if !sess.ui_advanced {
+                    return Err(THINS_ERR_UNSUPPORTED_MSG);
+                }
+                let mut c = Cursor::new(payload);
+                let tab_id = c.read_u16()?;
+                let layout_mode = TabLayoutMode::from_u16(c.read_u16()?);
+                let layout_arg0 = c.read_u16()?;
+                let elem_count = c.read_u16()? as usize;
+                let has_more = (hdr.flags & THINS_FLAG_MORE) != 0;
+                let mut parsed = Vec::with_capacity(elem_count);
+                for _ in 0..elem_count {
+                    let rec = match decode_adv_element_record(&mut c) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            sess.staged_display = None;
+                            return Err(e);
+                        }
+                    };
+                    let elem = match crate::ui::types::UiElement::from_adv_record(rec) {
+                        Ok(e) => e,
+                        Err(e) => {
+                            sess.staged_display = None;
+                            return Err(e);
+                        }
+                    };
+                    parsed.push((elem.elem_id, elem));
+                }
+                sess.stage_and_maybe_commit_display(
+                    tab_id,
+                    layout_mode,
+                    layout_arg0,
+                    parsed,
+                    payload.len(),
+                    has_more,
+                )?;
+                Ok(None)
+            }
+
+            THINS_MSG_ADV_ELEM_UPSERT => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                if !sess.ui_advanced {
+                    return Err(THINS_ERR_UNSUPPORTED_MSG);
+                }
+                let mut c = Cursor::new(payload);
+                let tab_id = c.read_u16()?;
+                let rec = decode_adv_element_record(&mut c)?;
+                sess.upsert_adv_element(tab_id, rec)?;
+                Ok(None)
+            }
+
+            THINS_MSG_ADV_ELEM_UPDATE => {
+                let sess = self
+                    .sessions
+                    .get_active_mut(self.policy, ip, port, hdr.session_id, now_ms)?;
+                if !sess.ui_advanced {
+                    return Err(THINS_ERR_UNSUPPORTED_MSG);
+                }
+                let mut c = Cursor::new(payload);
+                let tab_id = c.read_u16()?;
+                let elem_id = c.read_u16()?;
+                let update_mask = c.read_u16()?;
+                let val = c.read_u32_words()?;
+                let min_v = c.read_u32_words()?;
+                let max_v = c.read_u32_words()?;
+                let step = c.read_u32_words()?;
+                let aux0 = c.read_u16()?;
+                let aux1 = c.read_u16()?;
+                let elem_flags = c.read_u16()?;
+                let text_offset = c.read_u16()?;
+                let text_total = c.read_u16()?;
+                let text_len = c.read_u16()? as usize;
+                if text_len > THINS_ADV_MAX_TEXT_BYTES {
+                    return Err(THINS_ERR_QUOTA_EXCEEDED);
+                }
+                let text_bytes = if text_len > 0 {
+                    c.read_padded_bytes(text_len)?
+                } else {
+                    &[]
+                };
+                let has_more = (hdr.flags & THINS_FLAG_MORE) != 0;
+                sess.update_adv_element(
+                    tab_id,
+                    elem_id,
+                    update_mask,
+                    val,
+                    min_v,
+                    max_v,
+                    step,
+                    aux0,
+                    aux1,
+                    elem_flags,
+                    text_offset,
+                    text_total,
+                    text_bytes,
+                    has_more,
+                )?;
                 Ok(None)
             }
 
@@ -1463,9 +1596,52 @@ impl<'a> PacketRouter<'a> {
         (hdr, payload)
     }
 
+    pub fn encode_ui_event_ext(
+        seq: u16,
+        evt: &UiEvent,
+        dropped_events: u32,
+    ) -> Result<(Header, Vec<u8>), u16> {
+        let text_bytes = evt.text.as_bytes();
+        // Payload overhead is 14 bytes (tab_id + elem_id + evt_type + val(4) + dropped(4) + text_len).
+        let max_inline = THINS_MAX_PAYLOAD_BYTES.saturating_sub(14);
+        let safe_len = text_bytes.len().min(max_inline);
+        let mut safe_end = safe_len;
+        while safe_end > 0 && !evt.text.is_char_boundary(safe_end) {
+            safe_end -= 1;
+        }
+        let slice = &text_bytes[..safe_end];
+
+        let mut w = Writer::new(14 + slice.len() + 2);
+        w.write_u16(evt.tab_id);
+        w.write_u16(evt.elem_id);
+        w.write_u16(evt.evt_type);
+        w.write_u32_words(evt.val);
+        w.write_u32_words(dropped_events);
+        w.write_u16(slice.len() as u16);
+        w.write_padded_bytes(slice);
+        let payload = w.into_bytes();
+
+        let hdr = Header {
+            version: THINS_PROTO_VER,
+            msg_type: THINS_MSG_UI_EVT_EXT,
+            flags: THINS_FLAG_ACK_REQ,
+            session_id: evt.session_id,
+            seq,
+            payload_len: payload.len() as u16,
+            status: THINS_OK,
+        };
+        Ok((hdr, payload))
+    }
+
     pub fn element_record_to_wire(rec: &ElementRecord) -> Result<Vec<u8>, u16> {
         let mut w = Writer::new(THINS_ELEM_FIXED_BYTES + rec.text.len() + 2);
         encode_element_record(&mut w, rec)?;
+        Ok(w.into_bytes())
+    }
+
+    pub fn adv_element_record_to_wire(rec: &AdvElementRecord) -> Result<Vec<u8>, u16> {
+        let mut w = Writer::new(THINS_ADV_ELEM_FIXED_BYTES + rec.text.len() + 2);
+        encode_adv_element_record(&mut w, rec)?;
         Ok(w.into_bytes())
     }
 }

@@ -55,6 +55,93 @@ pub trait UiBackend {
     fn draw_group_end(&mut self);
     fn apply_accessibility(&mut self, tooltip: &str, alt_text: &str);
     fn set_element_style(&mut self, _readonly: bool, _highlight: bool) {}
+    fn set_element_password(&mut self, _password: bool) {}
+    fn draw_slider_u32(
+        &mut self,
+        elem_id: u16,
+        text: &str,
+        val: u32,
+        min_v: u32,
+        max_v: u32,
+        _signed: bool,
+        disabled: bool,
+    ) -> Option<u32> {
+        self.draw_slider(
+            elem_id,
+            text,
+            (val & 0xFFFF) as u16,
+            (min_v & 0xFFFF) as u16,
+            (max_v & 0xFFFF) as u16,
+            disabled,
+        )
+        .map(|v| v as u32)
+    }
+    fn draw_textarea(
+        &mut self,
+        elem_id: u16,
+        text: &mut String,
+        rows: u16,
+        max_len: u16,
+        disabled: bool,
+    ) -> (bool, bool) {
+        let _ = rows;
+        self.draw_input(elem_id, text, max_len, disabled)
+    }
+    fn draw_dropdown(
+        &mut self,
+        _elem_id: u16,
+        _options: &[&str],
+        _selected: u32,
+        _disabled: bool,
+    ) -> Option<u32> {
+        None
+    }
+    fn draw_table(
+        &mut self,
+        _elem_id: u16,
+        _headers: &[&str],
+        _rows: &[Vec<&str>],
+        _selected_row: Option<usize>,
+        _disabled: bool,
+    ) -> (Option<usize>, Option<usize>) {
+        (None, None)
+    }
+    fn draw_stepper(
+        &mut self,
+        _elem_id: u16,
+        _text: &str,
+        _val: u32,
+        _min_v: u32,
+        _max_v: u32,
+        _step: u32,
+        _signed: bool,
+        _disabled: bool,
+    ) -> Option<u32> {
+        None
+    }
+    fn draw_checkbox(
+        &mut self,
+        elem_id: u16,
+        text: &str,
+        checked: bool,
+        disabled: bool,
+    ) -> Option<bool> {
+        self.draw_toggle(elem_id, text, checked, disabled)
+    }
+    fn draw_spacer(&mut self, _px: u16) {}
+    fn draw_scroll_begin(&mut self, _elem_id: u16, _max_height_px: u16) {}
+    fn draw_scroll_end(&mut self) {}
+    fn draw_tooltip(&mut self, text: &str) {
+        self.apply_accessibility(text, text);
+    }
+    fn apply_elem_context_menu(
+        &mut self,
+        _tab_id: u16,
+        _elem_id: u16,
+        _entries: &[crate::ui::items::MenuEntry],
+    ) -> Option<u16> {
+        None
+    }
     fn draw_code(&mut self, _buf: &mut CodeBuffer, _disabled: bool, _readonly: bool) {}
     fn draw_list(&mut self, _tab_id: u16, _elem_id: u16, _tree: &mut ListTree, _disabled: bool) {}
     fn now_ms(&self) -> u64 {
@@ -82,6 +169,9 @@ pub fn effective_layout_hint(kind: ElementKind, hint: LayoutHint) -> LayoutHint 
                 | ElementKind::Log
                 | ElementKind::Code
                 | ElementKind::List
+                | ElementKind::TextArea
+                | ElementKind::Table
+                | ElementKind::Scroll
         )
     {
         LayoutHint::FullWidth
@@ -106,7 +196,7 @@ pub fn plan_layout_rows(
         }
         let hint = effective_layout_hint(elem.kind, elem.layout_hint);
 
-        if elem.kind == ElementKind::Group {
+        if elem.kind == ElementKind::Group || elem.kind == ElementKind::Scroll {
             rows.push((LayoutHint::FullWidth, vec![idx]));
             continue;
         }
@@ -258,12 +348,30 @@ impl UiHost {
         let mut emitted: Vec<UiEvent> = Vec::new();
         let mut choice_updates: Vec<(usize, u32)> = Vec::new();
         let mut group_stack: Vec<(TabLayoutMode, u16)> = Vec::new();
+        let mut scroll_depth: usize = 0;
 
-        // Partition the flat display list at GROUP open/close markers so each
+        // Partition the flat display list at GROUP/SCROLL open/close markers so each
         // contiguous range uses the enclosing group's layout mode/arg0.
         let mut cursor = 0usize;
         while cursor < elems.len() {
             if elems[cursor].is_hidden() {
+                cursor += 1;
+                continue;
+            }
+            if elems[cursor].kind == ElementKind::Scroll {
+                let is_open = elems[cursor].val != 0;
+                if is_open {
+                    let max_h = if elems[cursor].aux0 == 0 {
+                        240
+                    } else {
+                        elems[cursor].aux0
+                    };
+                    backend.draw_scroll_begin(elems[cursor].elem_id, max_h);
+                    scroll_depth += 1;
+                } else if scroll_depth > 0 {
+                    backend.draw_scroll_end();
+                    scroll_depth -= 1;
+                }
                 cursor += 1;
                 continue;
             }
@@ -296,7 +404,8 @@ impl UiHost {
 
             let start = cursor;
             while cursor < elems.len()
-                && (elems[cursor].is_hidden() || elems[cursor].kind != ElementKind::Group)
+                && (elems[cursor].is_hidden()
+                    || !matches!(elems[cursor].kind, ElementKind::Group | ElementKind::Scroll))
             {
                 cursor += 1;
             }
@@ -314,11 +423,14 @@ impl UiHost {
                     let disabled = elem.is_disabled();
                     let readonly = elem.is_readonly();
                     let highlight = elem.is_highlight();
+                    let password = elem.is_password();
+                    let signed = elem.is_signed();
                     let can_mutate = !disabled && !readonly;
                     backend.set_element_style(readonly, highlight);
+                    backend.set_element_password(password);
 
                     match elem.kind {
-                        ElementKind::None | ElementKind::Group => {}
+                        ElementKind::None | ElementKind::Group | ElementKind::Scroll => {}
                         ElementKind::Label => {
                             let shown = if elem.text.is_empty() && !elem.alt_text.is_empty() {
                                 elem.alt_text.as_str()
@@ -383,38 +495,70 @@ impl UiHost {
                             }
                         }
                         ElementKind::Gauge => {
-                            let min_v = elem.aux0 as u32;
-                            let max_v = elem.aux1 as u32;
+                            let (min_v, max_v) = if elem.has_ext_range {
+                                (elem.min_v, elem.max_v)
+                            } else {
+                                (elem.aux0 as u32, elem.aux1 as u32)
+                            };
                             backend.draw_gauge(&elem.text, elem.val, min_v, max_v);
                         }
                         ElementKind::Slider => {
-                            let cur_v = (elem.val & 0xFFFF) as u16;
-                            let min_v = elem.aux0;
-                            let max_v = elem.aux1;
-                            if let Some(next_v) = backend.draw_slider(
-                                elem.elem_id,
-                                &elem.text,
-                                cur_v,
-                                min_v,
-                                max_v,
-                                disabled,
-                            ) {
-                                if can_mutate && next_v != cur_v {
-                                    elem.val = next_v as u32;
-                                    emitted.push(UiEvent {
-                                        session_id: sid,
-                                        tab_id: active_id,
-                                        elem_id: elem.elem_id,
-                                        evt_type: THINS_EVT_CHANGE,
-                                        val: next_v as u32,
-                                        text: String::new(),
-                                    });
+                            if elem.has_ext_range {
+                                let cur_v = elem.val;
+                                if let Some(next_v) = backend.draw_slider_u32(
+                                    elem.elem_id,
+                                    &elem.text,
+                                    cur_v,
+                                    elem.min_v,
+                                    elem.max_v,
+                                    signed,
+                                    disabled,
+                                ) {
+                                    if can_mutate && next_v != cur_v {
+                                        elem.val = next_v;
+                                        emitted.push(UiEvent {
+                                            session_id: sid,
+                                            tab_id: active_id,
+                                            elem_id: elem.elem_id,
+                                            evt_type: THINS_EVT_CHANGE,
+                                            val: next_v,
+                                            text: String::new(),
+                                        });
+                                    }
+                                }
+                            } else {
+                                let cur_v = (elem.val & 0xFFFF) as u16;
+                                let min_v = elem.aux0;
+                                let max_v = elem.aux1;
+                                if let Some(next_v) = backend.draw_slider(
+                                    elem.elem_id,
+                                    &elem.text,
+                                    cur_v,
+                                    min_v,
+                                    max_v,
+                                    disabled,
+                                ) {
+                                    if can_mutate && next_v != cur_v {
+                                        elem.val = next_v as u32;
+                                        emitted.push(UiEvent {
+                                            session_id: sid,
+                                            tab_id: active_id,
+                                            elem_id: elem.elem_id,
+                                            evt_type: THINS_EVT_CHANGE,
+                                            val: next_v as u32,
+                                            text: String::new(),
+                                        });
+                                    }
                                 }
                             }
                         }
                         ElementKind::Input => {
                             let max_len = if elem.aux1 == 0 {
-                                THINS_MAX_TEXT_BYTES as u16
+                                if session.ui_advanced {
+                                    THINS_ADV_MAX_TEXT_BYTES as u16
+                                } else {
+                                    THINS_MAX_TEXT_BYTES as u16
+                                }
                             } else {
                                 elem.aux1
                             };
@@ -450,6 +594,186 @@ impl UiHost {
                                     });
                                 }
                             }
+                        }
+                        ElementKind::TextArea => {
+                            let max_len = if elem.aux1 == 0 {
+                                THINS_ADV_MAX_TEXT_BYTES as u16
+                            } else {
+                                elem.aux1
+                            };
+                            let rows = elem.aux0.max(3);
+                            let prev_text = if readonly {
+                                Some(elem.text.clone())
+                            } else {
+                                None
+                            };
+                            let (changed, submitted) = backend.draw_textarea(
+                                elem.elem_id,
+                                &mut elem.text,
+                                rows,
+                                max_len,
+                                disabled,
+                            );
+                            if let Some(orig) = prev_text {
+                                elem.text = orig;
+                            }
+                            if can_mutate {
+                                if changed {
+                                    emitted.push(UiEvent {
+                                        session_id: sid,
+                                        tab_id: active_id,
+                                        elem_id: elem.elem_id,
+                                        evt_type: THINS_EVT_CHANGE,
+                                        val: 0,
+                                        text: elem.text.clone(),
+                                    });
+                                }
+                                if submitted {
+                                    emitted.push(UiEvent {
+                                        session_id: sid,
+                                        tab_id: active_id,
+                                        elem_id: elem.elem_id,
+                                        evt_type: THINS_EVT_SUBMIT,
+                                        val: 0,
+                                        text: elem.text.clone(),
+                                    });
+                                }
+                            }
+                        }
+                        ElementKind::Dropdown => {
+                            let options: Vec<&str> = elem.text.split('\n').collect();
+                            if let Some(next_idx) = backend.draw_dropdown(
+                                elem.elem_id,
+                                &options,
+                                elem.val,
+                                disabled,
+                            ) {
+                                if can_mutate && next_idx != elem.val {
+                                    elem.val = next_idx;
+                                    emitted.push(UiEvent {
+                                        session_id: sid,
+                                        tab_id: active_id,
+                                        elem_id: elem.elem_id,
+                                        evt_type: THINS_EVT_CHANGE,
+                                        val: next_idx,
+                                        text: options
+                                            .get(next_idx as usize)
+                                            .copied()
+                                            .unwrap_or("")
+                                            .to_string(),
+                                    });
+                                }
+                            }
+                        }
+                        ElementKind::Table => {
+                            let lines: Vec<&str> = elem.text.split('\n').collect();
+                            let has_header = (elem.aux0 & 1) != 0;
+                            let (headers, data_lines): (Vec<&str>, &[&str]) =
+                                if has_header && !lines.is_empty() {
+                                    (lines[0].split('\t').collect(), &lines[1..])
+                                } else {
+                                    (Vec::new(), &lines[..])
+                                };
+                            let rows: Vec<Vec<&str>> = data_lines
+                                .iter()
+                                .filter(|l| !l.is_empty() || !headers.is_empty())
+                                .map(|l| l.split('\t').collect())
+                                .collect();
+                            let sel = if (elem.val as usize) < rows.len() {
+                                Some(elem.val as usize)
+                            } else {
+                                None
+                            };
+                            let (clicked_row, activated_row) = backend.draw_table(
+                                elem.elem_id,
+                                &headers,
+                                &rows,
+                                sel,
+                                disabled,
+                            );
+                            if can_mutate {
+                                if let Some(r) = clicked_row {
+                                    elem.val = r as u32;
+                                    emitted.push(UiEvent {
+                                        session_id: sid,
+                                        tab_id: active_id,
+                                        elem_id: elem.elem_id,
+                                        evt_type: THINS_EVT_CHANGE,
+                                        val: r as u32,
+                                        text: String::new(),
+                                    });
+                                }
+                                if let Some(r) = activated_row {
+                                    elem.val = r as u32;
+                                    emitted.push(UiEvent {
+                                        session_id: sid,
+                                        tab_id: active_id,
+                                        elem_id: elem.elem_id,
+                                        evt_type: THINS_EVT_SUBMIT,
+                                        val: r as u32,
+                                        text: String::new(),
+                                    });
+                                }
+                            }
+                        }
+                        ElementKind::Stepper => {
+                            let (min_v, max_v, step) = if elem.has_ext_range {
+                                (elem.min_v, elem.max_v, elem.step.max(1))
+                            } else {
+                                (elem.aux0 as u32, elem.aux1 as u32, 1)
+                            };
+                            if let Some(next_v) = backend.draw_stepper(
+                                elem.elem_id,
+                                &elem.text,
+                                elem.val,
+                                min_v,
+                                max_v,
+                                step,
+                                signed,
+                                disabled,
+                            ) {
+                                if can_mutate && next_v != elem.val {
+                                    elem.val = next_v;
+                                    emitted.push(UiEvent {
+                                        session_id: sid,
+                                        tab_id: active_id,
+                                        elem_id: elem.elem_id,
+                                        evt_type: THINS_EVT_CHANGE,
+                                        val: next_v,
+                                        text: String::new(),
+                                    });
+                                }
+                            }
+                        }
+                        ElementKind::Checkbox => {
+                            let cur = elem.val != 0;
+                            if let Some(next_val) =
+                                backend.draw_checkbox(elem.elem_id, &elem.text, cur, disabled)
+                            {
+                                if can_mutate {
+                                    let v = if next_val { 1u32 } else { 0u32 };
+                                    elem.val = v;
+                                    emitted.push(UiEvent {
+                                        session_id: sid,
+                                        tab_id: active_id,
+                                        elem_id: elem.elem_id,
+                                        evt_type: THINS_EVT_CHANGE,
+                                        val: v,
+                                        text: String::new(),
+                                    });
+                                }
+                            }
+                        }
+                        ElementKind::Spacer => {
+                            backend.draw_spacer((elem.val & 0xFFFF) as u16);
+                        }
+                        ElementKind::Tooltip => {
+                            let tip = if !elem.tooltip.is_empty() {
+                                elem.tooltip.as_str()
+                            } else {
+                                elem.text.as_str()
+                            };
+                            backend.draw_tooltip(tip);
                         }
                         ElementKind::Log => {
                             let min_h = (elem.val & 0xFFFF) as u16;
@@ -498,15 +822,35 @@ impl UiHost {
                     if !elem.tooltip.is_empty() || !elem.alt_text.is_empty() {
                         backend.apply_accessibility(&elem.tooltip, &elem.alt_text);
                     }
+                    if let Some(menu_entries) = session.menus.get(active_id, elem.elem_id, 0) {
+                        if let Some(entry_id) =
+                            backend.apply_elem_context_menu(active_id, elem.elem_id, menu_entries)
+                        {
+                            session
+                                .pending_item_events
+                                .push_back(crate::ui::items::ItemEvtMsg {
+                                    tab_id: active_id,
+                                    elem_id: elem.elem_id,
+                                    kind: THINS_ITEM_EVT_MENU,
+                                    entry_id,
+                                    item: elem.elem_id as u32,
+                                });
+                        }
+                    }
+                    backend.set_element_password(false);
                     backend.set_element_style(false, false);
                 }
                 backend.end_layout_row();
             }
         }
 
-        // Auto-close any groups left open at the end of the display list.
+        // Auto-close any groups or scroll containers left open at the end of the display list.
         while group_stack.pop().is_some() {
             backend.draw_group_end();
+        }
+        while scroll_depth > 0 {
+            backend.draw_scroll_end();
+            scroll_depth -= 1;
         }
 
         // Apply exclusive CHOICE selection across contiguous CHOICE elements.

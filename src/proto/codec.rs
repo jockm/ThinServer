@@ -23,6 +23,47 @@ pub struct ElementRecord {
     pub text: String,
 }
 
+/// Extended element record for `THINS_CAP_UI_ADVANCED` (`0x36`..=`0x38`).
+/// Leaves the legacy 18-byte `ElementRecord` untouched for v1/0.2.0 clients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdvElementRecord {
+    pub elem_id: u16,
+    pub elem_type: u16,
+    pub elem_flags: u16,
+    pub layout_hint: u16,
+    pub val: u32,
+    pub min_v: u32,
+    pub max_v: u32,
+    pub step: u32,
+    pub aux0: u16,
+    pub aux1: u16,
+    pub text: String,
+}
+
+impl AdvElementRecord {
+    pub fn from_legacy(rec: ElementRecord) -> Self {
+        let min_v = rec.aux0 as u32;
+        let max_v = rec.aux1 as u32;
+        Self {
+            elem_id: rec.elem_id,
+            elem_type: rec.elem_type,
+            elem_flags: rec.elem_flags,
+            layout_hint: rec.layout_hint,
+            val: rec.val,
+            min_v,
+            max_v,
+            step: 1,
+            aux0: rec.aux0,
+            aux1: rec.aux1,
+            text: rec.text,
+        }
+    }
+
+    pub fn encoded_len(&self) -> usize {
+        THINS_ADV_ELEM_FIXED_BYTES + align2(self.text.len())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LongListEntry {
     pub entry_type: u16,
@@ -246,6 +287,66 @@ pub fn encode_element_record(w: &mut Writer, rec: &ElementRecord) -> Result<(), 
     w.write_u16(rec.elem_flags);
     w.write_u16(rec.layout_hint);
     w.write_u32_words(rec.val);
+    w.write_u16(rec.aux0);
+    w.write_u16(rec.aux1);
+    w.write_u16(bytes.len() as u16);
+    w.write_padded_bytes(bytes);
+    Ok(())
+}
+
+pub fn decode_adv_element_record(c: &mut Cursor<'_>) -> Result<AdvElementRecord, u16> {
+    let elem_id = c.read_u16()?;
+    let elem_type = c.read_u16()?;
+    let elem_flags = c.read_u16()?;
+    let layout_hint = c.read_u16()?;
+    let val = c.read_u32_words()?;
+    let min_v = c.read_u32_words()?;
+    let max_v = c.read_u32_words()?;
+    let step = c.read_u32_words()?;
+    let aux0 = c.read_u16()?;
+    let aux1 = c.read_u16()?;
+    let text_len = c.read_u16()? as usize;
+
+    if elem_id == 0 {
+        return Err(THINS_ERR_BAD_PACKET);
+    }
+    if text_len > THINS_ADV_MAX_TEXT_BYTES {
+        return Err(THINS_ERR_QUOTA_EXCEEDED);
+    }
+
+    let text = c.read_padded_string(text_len, THINS_ADV_MAX_TEXT_BYTES)?;
+
+    Ok(AdvElementRecord {
+        elem_id,
+        elem_type,
+        elem_flags,
+        layout_hint,
+        val,
+        min_v,
+        max_v,
+        step,
+        aux0,
+        aux1,
+        text,
+    })
+}
+
+pub fn encode_adv_element_record(w: &mut Writer, rec: &AdvElementRecord) -> Result<(), u16> {
+    let bytes = rec.text.as_bytes();
+    if rec.elem_id == 0 {
+        return Err(THINS_ERR_BAD_PACKET);
+    }
+    if bytes.len() > THINS_ADV_MAX_TEXT_BYTES {
+        return Err(THINS_ERR_QUOTA_EXCEEDED);
+    }
+    w.write_u16(rec.elem_id);
+    w.write_u16(rec.elem_type);
+    w.write_u16(rec.elem_flags);
+    w.write_u16(rec.layout_hint);
+    w.write_u32_words(rec.val);
+    w.write_u32_words(rec.min_v);
+    w.write_u32_words(rec.max_v);
+    w.write_u32_words(rec.step);
     w.write_u16(rec.aux0);
     w.write_u16(rec.aux1);
     w.write_u16(bytes.len() as u16);
